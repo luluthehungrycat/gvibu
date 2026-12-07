@@ -6,11 +6,22 @@ description = "VIBIX flat binary target for gvibu - bare-metal coreutils"
 
 [lib]
 name = "gvibu_vibix"
-crate-type = ["staticlib", "rlib"]
+# rlib only: a staticlib is a final artifact and always needs a panic handler,
+# which would stop rlib consumers from providing their own. No workspace
+# build linked the staticlib.
+crate-type = ["rlib"]
 
 [[bin]]
 name = "vibix"
 path = "src/main.rs"
+
+[features]
+# The crate installs a `#[panic_handler]` so the `vibix` multicall binary links
+# on its own. A `no_std` program that depends on the rlib and
+# defines its own panic handler (for example the VIBIX shell) must disable it:
+#   gvibu-vibix = { path = "...", default-features = false }
+default = ["panic-handler"]
+panic-handler = []
 
 [dependencies]
 
