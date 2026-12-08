@@ -35,6 +35,9 @@ pub const ENOTEMPTY: u64 = 39;
 
 /// `open` flags understood by the VIBIX VFS.
 pub const O_RDONLY: i32 = 0;
+pub const O_WRONLY: i32 = 1;
+pub const O_CREAT: i32 = 0x0200;
+pub const O_TRUNC: i32 = 0x0400;
 
 /// Human-readable text for the errno values VIBIX reports.
 pub fn error_text(error: SysError) -> &'static str {
@@ -154,6 +157,47 @@ pub fn open_read(path: &str) -> SysResult<Fd> {
     let raw = unsafe { sys::sys_open(c_path.as_ptr(), O_RDONLY, 0) };
     let fd = decode_raw(raw)?;
     Fd::from_raw(fd as i32).ok_or(SysError::FailureSentinel)
+}
+
+/// Open `path` for writing, creating it or truncating it to zero bytes.
+pub fn open_truncate(path: &str) -> SysResult<Fd> {
+    let c_path = c_path(path)?;
+    let raw = unsafe { sys::sys_open(c_path.as_ptr(), O_WRONLY | O_CREAT | O_TRUNC, 0o644) };
+    let fd = decode_raw(raw)?;
+    Fd::from_raw(fd as i32).ok_or(SysError::FailureSentinel)
+}
+
+/// Terminal local-mode bits in `c_lflag` (offset 12 of the 60-byte termios).
+pub const ISIG: u32 = 0x1;
+pub const ICANON: u32 = 0x2;
+pub const ECHO: u32 = 0x8;
+const LFLAG_OFFSET: usize = 12;
+
+/// `c_lflag` of the terminal on `fd`; fails with `ENOTTY` for non-terminals.
+pub fn terminal_lflag(fd: Fd) -> SysResult<u32> {
+    let mut termios = [0u8; 60];
+    decode_raw(unsafe { sys::sys_tcgetattr(fd.raw(), termios.as_mut_ptr()) })?;
+    let mut lflag = [0u8; 4];
+    lflag.copy_from_slice(&termios[LFLAG_OFFSET..LFLAG_OFFSET + 4]);
+    Ok(u32::from_ne_bytes(lflag))
+}
+
+/// Set `c_lflag` of the terminal on `fd`, keeping its other settings.
+pub fn set_terminal_lflag(fd: Fd, lflag: u32) -> SysResult<()> {
+    let mut termios = [0u8; 60];
+    decode_raw(unsafe { sys::sys_tcgetattr(fd.raw(), termios.as_mut_ptr()) })?;
+    termios[LFLAG_OFFSET..LFLAG_OFFSET + 4].copy_from_slice(&lflag.to_ne_bytes());
+    decode_raw(unsafe { sys::sys_tcsetattr(fd.raw(), termios.as_ptr()) }).map(|_| ())
+}
+
+/// `TIOCGWINSZ`: rows and columns of the terminal on `fd`.
+pub fn window_size(fd: Fd) -> SysResult<(u16, u16)> {
+    let mut winsize = [0u8; 8];
+    decode_raw(unsafe { sys::sys_ioctl(fd.raw(), 0x5413, winsize.as_mut_ptr()) })?;
+    Ok((
+        u16::from_ne_bytes([winsize[0], winsize[1]]),
+        u16::from_ne_bytes([winsize[2], winsize[3]]),
+    ))
 }
 
 /// Remove the file name `path`.

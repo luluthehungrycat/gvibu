@@ -61,6 +61,10 @@ verification impact.
   read files created there by shell redirections (acceptance, 2026-12-08).
 - VIBIX `ls`, `mkdir` and `rmdir` work on nested `/tmp` directories and list
   `/bin`, `/dev` and `/` (acceptance, 2026-12-08).
+- VIBIX `edit FILE`, a full-screen editor on the raw terminal: typing, cursor
+  keys, save, unsaved-quit warning, read-only save errors (acceptance,
+  2026-12-08). It takes its text, screen and stack memory from `brk`, which
+  the acceptance run shows returned in full at exit.
 
 ### In progress
 
