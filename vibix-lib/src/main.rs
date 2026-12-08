@@ -1,9 +1,9 @@
 //! VIBIX multicall binary entry point.
 //!
 //! The VIBIX kernel loads the flat binary at `0x2000000` and jumps to `_start`.
-//! The current kernel exec path starts flat binaries with zeroed argument
-//! registers. `_start` preserves and aligns the mapped user stack, then forwards
-//! the kernel's argc/argv/envp registers to a bounded Rust entry point.
+//! The kernel passes argc/argv/envp in rdi/rsi/rdx. `_start` moves to a
+//! larger stack from `brk`, then forwards those registers to a bounded Rust
+//! entry point.
 
 #![no_std]
 #![no_main]
@@ -37,16 +37,49 @@ unsafe fn count_null_term_ptrs(ptr: *const *const u8, limit: usize) -> usize {
     count
 }
 
+// The kernel's flat-binary stack is a single page directly above the image,
+// with nothing unmapped in between: a deeper stack would silently overwrite
+// the program's own data. `_start` therefore switches to STACK_SIZE bytes
+// from `brk`, which has unmapped memory below it. The argument strings stay
+// on the kernel's page and remain valid. If `brk` fails the kernel stack is
+// kept.
 core::arch::global_asm!(
     ".section .text._start,\"ax\"",
     ".global _start",
     ".type _start,@function",
     "_start:",
     "and rsp, -16",
+    "push rdi",
+    "push rsi",
+    "push rdx",
+    "push rdx",
+    "call gvibu_alloc_stack",
+    "pop rdx",
+    "pop rdx",
+    "pop rsi",
+    "pop rdi",
+    "test rax, rax",
+    "jz 2f",
+    "mov rsp, rax",
+    "2:",
     "call gvibu_rust_entry",
     "ud2",
     ".size _start, .-_start",
 );
+
+/// Stack for the Rust code: generous next to the deepest command (~10 KiB).
+const STACK_SIZE: usize = 64 * 1024;
+
+/// Reserve the stack with `brk` and return its 16-byte aligned top, or 0.
+#[no_mangle]
+extern "C" fn gvibu_alloc_stack() -> usize {
+    let Ok(start) = gvibu_vibix::runtime::brk(0) else { return 0 };
+    let Some(want) = start.checked_add(STACK_SIZE) else { return 0 };
+    match gvibu_vibix::runtime::brk(want) {
+        Ok(end) if end >= want => want & !0xf,
+        _ => 0,
+    }
+}
 
 // ── Entry point ──────────────────────────────────────────────────────────────
 
