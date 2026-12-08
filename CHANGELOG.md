@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- VIBIX `rm [-f] [--] FILE...` in the `vibix-lib` multicall binary, using the
+  new VIBIX `unlink` syscall (31). Files can be removed from the writable
+  `/tmp` tmpfs; elsewhere VIBIX reports `Read-only file system`, and
+  directories `Is a directory`. `-f` ignores missing files.
+- Runtime `unlink` and error texts for `ENOTDIR`, `EEXIST`, `EFBIG`, `ENOSPC`.
 - VIBIX `cat`, `wc` and `head` in the `vibix-lib` multicall binary, for shell
   pipelines and redirections on VIBIX. They read files or stdin through a new
   runtime `read` that retries `-EAGAIN` (VIBIX's "the call blocked, retry"

@@ -526,9 +526,81 @@ pub fn cmd_head(args: &[&str]) -> i32 {
     })
 }
 
+/// Parsed `rm` command line: `-f` ignores missing files, `--` ends options.
+#[derive(Debug, Eq, PartialEq)]
+pub struct RmArgs<'a> {
+    pub force: bool,
+    pub files: &'a [&'a str],
+}
+
+/// Parse `rm [-f] [--] FILE...`. Returns the offending option on error.
+pub fn parse_rm_args<'a>(args: &'a [&'a str]) -> Result<RmArgs<'a>, &'a str> {
+    let mut force = false;
+    let mut index = 0;
+    while let Some(&arg) = args.get(index) {
+        if arg == "--" {
+            index += 1;
+            break;
+        }
+        if arg.len() < 2 || !arg.starts_with('-') {
+            break;
+        }
+        if arg[1..].bytes().all(|b| b == b'f') {
+            force = true;
+            index += 1;
+        } else {
+            return Err(arg);
+        }
+    }
+    Ok(RmArgs { force, files: &args[index..] })
+}
+
+/// `rm [-f] FILE...` — remove file names. Directories are refused by the
+/// kernel (`Is a directory`); files outside /tmp are on read-only file systems.
+pub fn cmd_rm(args: &[&str]) -> i32 {
+    let parsed = match parse_rm_args(args) {
+        Ok(parsed) => parsed,
+        Err(option) => {
+            vibix_eprint("rm: invalid option ");
+            vibix_eprint(option);
+            vibix_eprint("\n");
+            return 1;
+        }
+    };
+    if parsed.files.is_empty() {
+        if parsed.force {
+            return 0;
+        }
+        vibix_eprint("rm: missing operand\n");
+        return 1;
+    }
+    let mut status = 0;
+    for &name in parsed.files {
+        match runtime::unlink(name) {
+            Ok(()) => {}
+            Err(runtime::SysError::Errno(runtime::ENOENT)) if parsed.force => {}
+            Err(error) => {
+                report_error("rm", name, error);
+                status = 1;
+            }
+        }
+    }
+    status
+}
+
 #[cfg(test)]
 mod filter_tests {
-    use super::{lookup_env, parse_count, HeadLimit, WcCounts};
+    use super::{lookup_env, parse_count, parse_rm_args, HeadLimit, RmArgs, WcCounts};
+
+    #[test]
+    fn rm_parses_force_and_end_of_options() {
+        assert_eq!(parse_rm_args(&["a", "b"]), Ok(RmArgs { force: false, files: &["a", "b"] }));
+        assert_eq!(parse_rm_args(&["-f", "a"]), Ok(RmArgs { force: true, files: &["a"] }));
+        assert_eq!(parse_rm_args(&["-ff"]), Ok(RmArgs { force: true, files: &[] }));
+        assert_eq!(parse_rm_args(&["--", "-f"]), Ok(RmArgs { force: false, files: &["-f"] }));
+        assert_eq!(parse_rm_args(&["-", "x"]), Ok(RmArgs { force: false, files: &["-", "x"] }));
+        assert_eq!(parse_rm_args(&["-r", "x"]), Err("-r"));
+    }
 
     #[test]
     fn wc_counts_words_across_chunk_boundaries() {
