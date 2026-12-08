@@ -59,6 +59,8 @@ verification impact.
   `integration/acceptance.py` on KVM and TCG (2026-12-07).
 - VIBIX `rm` removes files from the writable `/tmp` tmpfs; `cat` and `wc`
   read files created there by shell redirections (acceptance, 2026-12-08).
+- VIBIX `ls`, `mkdir` and `rmdir` work on nested `/tmp` directories and list
+  `/bin`, `/dev` and `/` (acceptance, 2026-12-08).
 
 ### In progress
 

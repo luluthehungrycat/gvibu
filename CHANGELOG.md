@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- VIBIX `ls [-aF] [PATH...]` (sorted, bytewise; files print their own
+  name; several operands get `PATH:` headers; status 2 for an unreadable
+  operand), `mkdir DIR...` and `rmdir DIR...` on the new VIBIX syscalls
+  getdents (17, continuing), stat (21), mkdir (32) and rmdir (33).
+  Names are sorted in a fixed pool (`NameList`, 128 names / 8 KiB) since
+  `vibix-lib` has no allocator; overflow is reported, not silent.
 - VIBIX `rm [-f] [--] FILE...` in the `vibix-lib` multicall binary, using the
   new VIBIX `unlink` syscall (31). Files can be removed from the writable
   `/tmp` tmpfs; elsewhere VIBIX reports `Read-only file system`, and

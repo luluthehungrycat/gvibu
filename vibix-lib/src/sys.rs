@@ -77,6 +77,18 @@ core::arch::global_asm!(
     "RESTORE_CALLEE_SAVED",
     "ret",
     ".size gvibu_sys_unlink, .-gvibu_sys_unlink",
+    ".global gvibu_syscall3",
+    ".type gvibu_syscall3,@function",
+    "gvibu_syscall3:",
+    "SAVE_CALLEE_SAVED",
+    "mov rax, rdi",
+    "mov rdi, rsi",
+    "mov rsi, rdx",
+    "mov rdx, rcx",
+    "syscall",
+    "RESTORE_CALLEE_SAVED",
+    "ret",
+    ".size gvibu_syscall3, .-gvibu_syscall3",
     ".global gvibu_sys_brk",
     ".type gvibu_sys_brk,@function",
     "gvibu_sys_brk:",
@@ -95,6 +107,7 @@ unsafe extern "C" {
     fn gvibu_sys_open(path: *const u8, flags: i32, mode: i32) -> u64;
     fn gvibu_sys_close(fd: i32) -> u64;
     fn gvibu_sys_unlink(path: *const u8) -> u64;
+    fn gvibu_syscall3(number: u64, a: u64, b: u64, c: u64) -> u64;
     fn gvibu_sys_brk(addr: usize) -> u64;
 }
 
@@ -145,6 +158,47 @@ pub fn sys_close(fd: i32) -> u64 {
 #[inline]
 pub unsafe fn sys_unlink(path: *const u8) -> u64 {
     unsafe { gvibu_sys_unlink(path) }
+}
+
+/// Read up to `count` directory entries (fixed-size records) using
+/// syscall 17. Repeated calls continue the listing; 0 means the end.
+///
+/// # Safety
+///
+/// `buf` must have room for `count` records of `DIRENT_SIZE` bytes.
+#[inline]
+pub unsafe fn sys_getdents(fd: i32, buf: *mut u8, count: usize) -> u64 {
+    unsafe { gvibu_syscall3(17, fd as u64, buf as u64, count as u64) }
+}
+
+/// Fill a 144-byte `struct stat` for `path` using syscall 21.
+///
+/// # Safety
+///
+/// `path` must be NUL-terminated and `statbuf` must have 144 writable bytes.
+#[inline]
+pub unsafe fn sys_stat(path: *const u8, statbuf: *mut u8) -> u64 {
+    unsafe { gvibu_syscall3(21, path as u64, statbuf as u64, 0) }
+}
+
+/// Create a directory using syscall 32.
+///
+/// # Safety
+///
+/// `path` must point to a NUL-terminated string.
+#[inline]
+pub unsafe fn sys_mkdir(path: *const u8) -> u64 {
+    unsafe { gvibu_syscall3(32, path as u64, 0o755, 0) }
+}
+
+/// Remove an empty directory using syscall 33.
+///
+/// # Safety
+///
+/// `path` must point to a NUL-terminated string.
+#[inline]
+pub unsafe fn sys_rmdir(path: *const u8) -> u64 {
+    unsafe { gvibu_syscall3(33, path as u64, 0, 0) }
 }
 
 /// Query or update the kernel-managed process break using syscall 4.
