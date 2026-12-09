@@ -66,9 +66,34 @@ impl Write for VibixStderr {
 
 // ── Raw I/O helpers ──────────────────────────────────────────────────────────
 
-/// Write a string slice to stdout directly (no fmt overhead).
+/// First stdout write error since the last `take_stdout_error` (0 = none,
+/// `u64::MAX` = a non-errno failure, else the errno).
+static STDOUT_ERROR: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+fn note_stdout(result: runtime::SysResult<()>) {
+    if let Err(error) = result {
+        let code = match error {
+            runtime::SysError::Errno(n) if n != 0 => n,
+            _ => u64::MAX,
+        };
+        let _ = STDOUT_ERROR.compare_exchange(0, code, core::sync::atomic::Ordering::Relaxed,
+                                              core::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The first error `vibix_print`/`vibix_putchar` hit since the last call, if any.
+pub fn take_stdout_error() -> Option<runtime::SysError> {
+    match STDOUT_ERROR.swap(0, core::sync::atomic::Ordering::Relaxed) {
+        0 => None,
+        u64::MAX => Some(runtime::SysError::FailureSentinel),
+        n => Some(runtime::SysError::Errno(n)),
+    }
+}
+
+/// Write a string slice to stdout directly (no fmt overhead). A failure is
+/// recorded for `take_stdout_error`.
 pub fn vibix_print(s: &str) {
-    let _ = runtime::write_stdout(s.as_bytes());
+    note_stdout(runtime::write_stdout(s.as_bytes()));
 }
 
 /// Write a string slice to stderr directly.
@@ -78,7 +103,7 @@ pub fn vibix_eprint(s: &str) {
 
 /// Write a single byte to stdout.
 pub fn vibix_putchar(c: u8) {
-    let _ = runtime::write_stdout(&[c]);
+    note_stdout(runtime::write_stdout(&[c]));
 }
 
 // ── Command implementations ──────────────────────────────────────────────────
@@ -101,6 +126,7 @@ pub fn cmd_false(_args: &[&str]) -> i32 {
 ///   `-E`  disable escape interpretation (default)
 ///   `--`  end of option processing
 pub fn cmd_echo(args: &[&str]) -> i32 {
+    let _ = take_stdout_error();
     let mut newline = true;
     let mut enable_escapes = false;
     let mut start = 0;
@@ -142,7 +168,15 @@ pub fn cmd_echo(args: &[&str]) -> i32 {
         vibix_print("\n");
     }
 
-    0
+    match take_stdout_error() {
+        None => 0,
+        Some(error) => {
+            vibix_eprint("echo: write error: ");
+            vibix_eprint(runtime::error_text(error));
+            vibix_eprint("\n");
+            1
+        }
+    }
 }
 
 /// Write `s` to stdout, decoding `\n`, `\t`, `\r`, `\\`, `\0NNN` escapes.
@@ -816,6 +850,169 @@ pub fn cmd_mkdir(args: &[&str]) -> i32 {
 /// `rmdir DIR...` — remove empty directories.
 pub fn cmd_rmdir(args: &[&str]) -> i32 {
     for_each_path("rmdir", args, runtime::rmdir)
+}
+
+/// Parsed `mv` command line (GVIBU host semantics, `specs/commands/mv.md`).
+#[derive(Debug, Eq, PartialEq)]
+pub struct MvArgs<'a> {
+    pub interactive: bool,
+    pub force: bool,
+    pub verbose: bool,
+    pub no_clobber: bool,
+    pub source: &'a str,
+    pub dest: &'a str,
+}
+
+/// Why an `mv` command line was rejected.
+#[derive(Debug, Eq, PartialEq)]
+pub enum MvUsage<'a> {
+    InvalidOption(&'a str),
+    MissingOperand,
+    ExtraOperand(&'a str),
+}
+
+/// Parse `mv [-i] [-f] [-n] [-v] [--] SOURCE DEST`. Single-letter options
+/// may be combined (`-fv`); every argument after `--` is an operand.
+pub fn parse_mv_args<'a>(args: &[&'a str]) -> Result<MvArgs<'a>, MvUsage<'a>> {
+    let (mut interactive, mut force, mut verbose, mut no_clobber) = (false, false, false, false);
+    let mut operands: [&str; 2] = ["", ""];
+    let mut count = 0;
+    let mut options_done = false;
+    for &arg in args {
+        if !options_done && arg == "--" {
+            options_done = true;
+            continue;
+        }
+        if !options_done && arg.len() > 1 && arg.starts_with('-') {
+            for flag in arg[1..].bytes() {
+                match flag {
+                    b'i' => interactive = true,
+                    b'f' => force = true,
+                    b'v' => verbose = true,
+                    b'n' => no_clobber = true,
+                    _ => return Err(MvUsage::InvalidOption(arg)),
+                }
+            }
+            continue;
+        }
+        if count == 2 {
+            return Err(MvUsage::ExtraOperand(arg));
+        }
+        operands[count] = arg;
+        count += 1;
+    }
+    if count < 2 {
+        return Err(MvUsage::MissingOperand);
+    }
+    Ok(MvArgs { interactive, force, verbose, no_clobber, source: operands[0], dest: operands[1] })
+}
+
+/// Whether a reply to an overwrite prompt means yes (`y` or `yes`, any case).
+pub fn is_yes(reply: &[u8]) -> bool {
+    let mut end = reply.len();
+    while end > 0 && matches!(reply[end - 1], b'\n' | b'\r' | b' ' | b'\t') {
+        end -= 1;
+    }
+    let mut start = 0;
+    while start < end && matches!(reply[start], b' ' | b'\t') {
+        start += 1;
+    }
+    let word = &reply[start..end];
+    word.eq_ignore_ascii_case(b"y") || word.eq_ignore_ascii_case(b"yes")
+}
+
+/// `mv [-i] [-f] [-n] [-v] SOURCE DEST` — rename within one file system.
+/// DEST is the new name, as on the GVIBU host: an existing file is replaced,
+/// an existing empty directory is replaced by a directory; moving across
+/// file systems (`/tmp` and `/data`) fails with `Invalid cross-device link`.
+pub fn cmd_mv(args: &[&str]) -> i32 {
+    let parsed = match parse_mv_args(args) {
+        Ok(parsed) => parsed,
+        Err(MvUsage::InvalidOption(option)) => {
+            vibix_eprint("mv: invalid option: ");
+            vibix_eprint(option);
+            vibix_eprint("\n");
+            return 1;
+        }
+        Err(MvUsage::MissingOperand) => {
+            vibix_eprint("mv: missing operand\n");
+            return 1;
+        }
+        Err(MvUsage::ExtraOperand(extra)) => {
+            vibix_eprint("mv: extra operand '");
+            vibix_eprint(extra);
+            vibix_eprint("'\n");
+            return 1;
+        }
+    };
+    let exists = runtime::stat_mode(parsed.dest).is_ok();
+    if parsed.no_clobber && exists {
+        return 0;
+    }
+    if parsed.interactive && !parsed.force && exists {
+        vibix_eprint("mv: overwrite '");
+        vibix_eprint(parsed.dest);
+        vibix_eprint("'? ");
+        let mut reply = [0u8; 16];
+        let n = runtime::read(runtime::Fd::STDIN, &mut reply).unwrap_or(0);
+        if !is_yes(&reply[..n]) {
+            return 0;
+        }
+    }
+    match runtime::rename(parsed.source, parsed.dest) {
+        Ok(()) => {
+            if parsed.verbose {
+                vibix_print("renamed '");
+                vibix_print(parsed.source);
+                vibix_print("' -> '");
+                vibix_print(parsed.dest);
+                vibix_print("'\n");
+            }
+            0
+        }
+        Err(error) => {
+            vibix_eprint("mv: cannot move '");
+            vibix_eprint(parsed.source);
+            vibix_eprint("' to '");
+            vibix_eprint(parsed.dest);
+            vibix_eprint("': ");
+            vibix_eprint(runtime::error_text(error));
+            vibix_eprint("\n");
+            1
+        }
+    }
+}
+
+#[cfg(test)]
+mod mv_tests {
+    use super::*;
+
+    #[test]
+    fn mv_parses_combined_flags_and_two_operands() {
+        let parsed = parse_mv_args(&["-fv", "a", "b"]).unwrap();
+        assert!(parsed.force && parsed.verbose && !parsed.interactive && !parsed.no_clobber);
+        assert_eq!((parsed.source, parsed.dest), ("a", "b"));
+    }
+
+    #[test]
+    fn mv_takes_dashed_names_after_end_of_options() {
+        let parsed = parse_mv_args(&["--", "-a", "-b"]).unwrap();
+        assert_eq!((parsed.source, parsed.dest), ("-a", "-b"));
+    }
+
+    #[test]
+    fn mv_rejects_bad_usage() {
+        assert_eq!(parse_mv_args(&["a"]), Err(MvUsage::MissingOperand));
+        assert_eq!(parse_mv_args(&[]), Err(MvUsage::MissingOperand));
+        assert_eq!(parse_mv_args(&["a", "b", "c"]), Err(MvUsage::ExtraOperand("c")));
+        assert_eq!(parse_mv_args(&["-x", "a", "b"]), Err(MvUsage::InvalidOption("-x")));
+    }
+
+    #[test]
+    fn mv_prompt_accepts_y_and_yes_only() {
+        assert!(is_yes(b"y\n") && is_yes(b" YES \n") && is_yes(b"Yes"));
+        assert!(!is_yes(b"") && !is_yes(b"n\n") && !is_yes(b"yess\n"));
+    }
 }
 
 #[cfg(test)]

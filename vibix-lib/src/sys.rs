@@ -236,3 +236,13 @@ pub unsafe fn sys_tcsetattr(fd: i32, termios: *const u8) -> u64 {
 pub unsafe fn sys_ioctl(fd: i32, request: u64, arg: *mut u8) -> u64 {
     unsafe { gvibu_syscall3(34, fd as u64, request, arg as u64) }
 }
+
+/// Rename `old` to `new` on one file system using syscall 35.
+///
+/// # Safety
+///
+/// Both paths must point to NUL-terminated strings.
+#[inline]
+pub unsafe fn sys_rename(old: *const u8, new: *const u8) -> u64 {
+    unsafe { gvibu_syscall3(35, old as u64, new as u64, 0) }
+}
