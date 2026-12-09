@@ -22,6 +22,9 @@ extern crate std;
 
 pub mod sys;
 pub mod runtime;
+pub mod edit;
+
+pub use edit::cmd_edit;
 
 // ── Panic handler ────────────────────────────────────────────────────────────
 //

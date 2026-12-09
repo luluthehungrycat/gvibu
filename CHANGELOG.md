@@ -8,6 +8,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- VIBIX `edit FILE`: a modeless full-screen editor for the raw VIBIX terminal
+  (`vibix-lib/src/edit.rs`). Arrows, Home/End, PgUp/PgDn, Backspace/Delete,
+  Enter, tabs to 8 columns, horizontal scrolling and a status line (name,
+  `[modified]`, line and column, messages); Ctrl-S saves and adds a missing
+  final newline, Ctrl-Q quits and warns once about unsaved changes. Text is a
+  gap buffer of 256 KiB (the tmpfs file limit) from `brk`; the screen is
+  redrawn into a 32 KiB `brk` buffer and written once per batch of keys, on
+  the alternate screen; the terminal mode is restored on exit. The size comes
+  from `ioctl(TIOCGWINSZ)` (24x80 if that fails). Fails cleanly for
+  directories, a missing argument and a non-terminal stdin. 10 host tests.
+- Runtime `open_truncate`, `terminal_lflag`/`set_terminal_lflag` (syscalls 25
+  and 26), `window_size` (ioctl 34) and `O_WRONLY`/`O_CREAT`/`O_TRUNC`.
+
+### Fixed
+- VIBIX flat binary memory layout. The kernel maps the file's pages and one
+  4 KiB stack page directly after them. `objcopy -O binary` left `.bss` (the
+  8 KiB `ls` name pool) out of the file, so it fell on the stack page and
+  partly past it, and `gvibu_rust_entry` alone reserves about 6 KiB of stack,
+  so commands wrote their stack over the end of their own image. No wrong
+  output had been observed; the overlap follows from the section layout
+  (`.bss` at 0x200c400–0x200e618, stack page 0x200d000–0x200e000).
+  `vibix.ld` now links `.bss` into the file, and `_start` moves to a 64 KiB
+  stack from `brk`, with unmapped memory below it.
 - VIBIX `ls [-aF] [PATH...]` (sorted, bytewise; files print their own
   name; several operands get `PATH:` headers; status 2 for an unreadable
   operand), `mkdir DIR...` and `rmdir DIR...` on the new VIBIX syscalls

@@ -1,7 +1,8 @@
 /* VIBIX flat binary linker script
  *
  * Programs load at 0x2000000 (physical flat address space).
- * The kernel provides a mapped user stack; _start preserves and aligns it.
+ * The kernel maps one 4 KiB stack page right after the image; _start moves
+ * to a larger stack taken from brk (see main.rs).
  *
  * Usage:
  *   cargo rustc --target x86_64-unknown-none --release -- \
@@ -25,11 +26,13 @@ SECTIONS
         *(.rodata .rodata.*)
     }
 
+    /* .bss is placed inside .data so that `objcopy -O binary` writes its
+     * zero bytes into the file. The kernel maps exactly the file's pages and
+     * knows nothing of a separate zero-fill size; a NOBITS .bss past the end
+     * of the file would share the page the kernel maps as the initial stack. */
     .data : ALIGN(16) {
         *(.data .data.*)
-    }
-
-    .bss : ALIGN(16) {
+        . = ALIGN(16);
         __bss_start = .;
         *(.bss .bss.*)
         *(COMMON)

@@ -206,3 +206,33 @@ pub unsafe fn sys_rmdir(path: *const u8) -> u64 {
 pub fn sys_brk(addr: usize) -> u64 {
     unsafe { gvibu_sys_brk(addr) }
 }
+
+/// Read the termios of a terminal descriptor using syscall 25.
+///
+/// # Safety
+///
+/// `termios` must have 60 writable bytes.
+#[inline]
+pub unsafe fn sys_tcgetattr(fd: i32, termios: *mut u8) -> u64 {
+    unsafe { gvibu_syscall3(25, fd as u64, termios as u64, 0) }
+}
+
+/// Apply a termios to a terminal descriptor using syscall 26.
+///
+/// # Safety
+///
+/// `termios` must have 60 readable bytes.
+#[inline]
+pub unsafe fn sys_tcsetattr(fd: i32, termios: *const u8) -> u64 {
+    unsafe { gvibu_syscall3(26, fd as u64, termios as u64, 0) }
+}
+
+/// Device control on `fd` using syscall 34.
+///
+/// # Safety
+///
+/// `arg` must be valid for whatever `request` reads or writes.
+#[inline]
+pub unsafe fn sys_ioctl(fd: i32, request: u64, arg: *mut u8) -> u64 {
+    unsafe { gvibu_syscall3(34, fd as u64, request, arg as u64) }
+}
