@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- VIBIX `echo` ignored write errors and exited 0 (seen as `echo x > /data/f` on a full
+  VBFS disk). `vibix_print`/`vibix_putchar` now record the first stdout error
+  (`take_stdout_error`); `echo` reports `echo: write error: <reason>` and exits 1.
+
 ### Added
 - VIBIX `mv [-i] [-f] [-n] [-v] [--] SOURCE DEST` on the new VIBIX `rename`
   syscall (35), with the host `mv` semantics (DEST is the new name; `-n` keeps

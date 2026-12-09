@@ -66,9 +66,34 @@ impl Write for VibixStderr {
 
 // ── Raw I/O helpers ──────────────────────────────────────────────────────────
 
-/// Write a string slice to stdout directly (no fmt overhead).
+/// First stdout write error since the last `take_stdout_error` (0 = none,
+/// `u64::MAX` = a non-errno failure, else the errno).
+static STDOUT_ERROR: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+fn note_stdout(result: runtime::SysResult<()>) {
+    if let Err(error) = result {
+        let code = match error {
+            runtime::SysError::Errno(n) if n != 0 => n,
+            _ => u64::MAX,
+        };
+        let _ = STDOUT_ERROR.compare_exchange(0, code, core::sync::atomic::Ordering::Relaxed,
+                                              core::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The first error `vibix_print`/`vibix_putchar` hit since the last call, if any.
+pub fn take_stdout_error() -> Option<runtime::SysError> {
+    match STDOUT_ERROR.swap(0, core::sync::atomic::Ordering::Relaxed) {
+        0 => None,
+        u64::MAX => Some(runtime::SysError::FailureSentinel),
+        n => Some(runtime::SysError::Errno(n)),
+    }
+}
+
+/// Write a string slice to stdout directly (no fmt overhead). A failure is
+/// recorded for `take_stdout_error`.
 pub fn vibix_print(s: &str) {
-    let _ = runtime::write_stdout(s.as_bytes());
+    note_stdout(runtime::write_stdout(s.as_bytes()));
 }
 
 /// Write a string slice to stderr directly.
@@ -78,7 +103,7 @@ pub fn vibix_eprint(s: &str) {
 
 /// Write a single byte to stdout.
 pub fn vibix_putchar(c: u8) {
-    let _ = runtime::write_stdout(&[c]);
+    note_stdout(runtime::write_stdout(&[c]));
 }
 
 // ── Command implementations ──────────────────────────────────────────────────
@@ -101,6 +126,7 @@ pub fn cmd_false(_args: &[&str]) -> i32 {
 ///   `-E`  disable escape interpretation (default)
 ///   `--`  end of option processing
 pub fn cmd_echo(args: &[&str]) -> i32 {
+    let _ = take_stdout_error();
     let mut newline = true;
     let mut enable_escapes = false;
     let mut start = 0;
@@ -142,7 +168,15 @@ pub fn cmd_echo(args: &[&str]) -> i32 {
         vibix_print("\n");
     }
 
-    0
+    match take_stdout_error() {
+        None => 0,
+        Some(error) => {
+            vibix_eprint("echo: write error: ");
+            vibix_eprint(runtime::error_text(error));
+            vibix_eprint("\n");
+            1
+        }
+    }
 }
 
 /// Write `s` to stdout, decoding `\n`, `\t`, `\r`, `\\`, `\0NNN` escapes.
