@@ -30,6 +30,8 @@ pub const ENOSPC: u64 = 28;
 pub const EROFS: u64 = 30;
 pub const EPIPE: u64 = 32;
 pub const ENAMETOOLONG: u64 = 36;
+pub const EBUSY: u64 = 16;
+pub const ENOTEMPTY: u64 = 39;
 
 /// `open` flags understood by the VIBIX VFS.
 pub const O_RDONLY: i32 = 0;
@@ -44,6 +46,8 @@ pub fn error_text(error: SysError) -> &'static str {
         SysError::Errno(EEXIST) => "File exists",
         SysError::Errno(EFBIG) => "File too large",
         SysError::Errno(ENOSPC) => "No space left on device",
+        SysError::Errno(EBUSY) => "Device or resource busy",
+        SysError::Errno(ENOTEMPTY) => "Directory not empty",
         SysError::Errno(EROFS) => "Read-only file system",
         SysError::Errno(EPIPE) => "Broken pipe",
         SysError::Errno(ENAMETOOLONG) => "File name too long",
@@ -156,6 +160,52 @@ pub fn open_read(path: &str) -> SysResult<Fd> {
 pub fn unlink(path: &str) -> SysResult<()> {
     let c_path = c_path(path)?;
     decode_raw(unsafe { sys::sys_unlink(c_path.as_ptr()) }).map(|_| ())
+}
+
+/// Create the directory `path`.
+pub fn mkdir(path: &str) -> SysResult<()> {
+    let c_path = c_path(path)?;
+    decode_raw(unsafe { sys::sys_mkdir(c_path.as_ptr()) }).map(|_| ())
+}
+
+/// Remove the empty directory `path`.
+pub fn rmdir(path: &str) -> SysResult<()> {
+    let c_path = c_path(path)?;
+    decode_raw(unsafe { sys::sys_rmdir(c_path.as_ptr()) }).map(|_| ())
+}
+
+/// Size of one VIBIX directory record (`struct Dirent`, padded to 8 bytes).
+pub const DIRENT_SIZE: usize = 280;
+/// Offset of `d_type` and `d_name` inside a directory record.
+pub const DIRENT_TYPE_OFFSET: usize = 18;
+pub const DIRENT_NAME_OFFSET: usize = 19;
+/// `d_type` of a directory.
+pub const DT_DIR: u8 = 4;
+
+/// File type bits of `st_mode` (offset 24 of the 144-byte `struct stat`).
+pub const S_IFMT: u32 = 0o170000;
+pub const S_IFDIR: u32 = 0o040000;
+
+/// `st_mode` of `path`.
+pub fn stat_mode(path: &str) -> SysResult<u32> {
+    let c_path = c_path(path)?;
+    let mut statbuf = [0u8; 144];
+    decode_raw(unsafe { sys::sys_stat(c_path.as_ptr(), statbuf.as_mut_ptr()) })?;
+    Ok(u32::from_ne_bytes([statbuf[24], statbuf[25], statbuf[26], statbuf[27]]))
+}
+
+/// Read directory records into `buf` (a multiple of `DIRENT_SIZE` bytes).
+/// Returns the number of records; 0 at the end of the directory.
+pub fn getdents(fd: Fd, buf: &mut [u8]) -> SysResult<usize> {
+    let count = buf.len() / DIRENT_SIZE;
+    decode_raw(unsafe { sys::sys_getdents(fd.raw(), buf.as_mut_ptr(), count) }).map(|n| n as usize)
+}
+
+/// Name and `d_type` of a directory record.
+pub fn dirent_fields(record: &[u8]) -> (&[u8], u8) {
+    let name = &record[DIRENT_NAME_OFFSET..];
+    let len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    (&name[..len], record[DIRENT_TYPE_OFFSET])
 }
 
 /// Close a descriptor, ignoring errors (nothing useful can be done).

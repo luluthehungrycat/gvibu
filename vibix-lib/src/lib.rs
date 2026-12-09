@@ -588,9 +588,272 @@ pub fn cmd_rm(args: &[&str]) -> i32 {
     status
 }
 
+/// Directory entry names collected for sorting, without an allocator:
+/// names live in one byte pool, entries index into it.
+pub struct NameList<const N: usize, const P: usize> {
+    pool: [u8; P],
+    used: usize,
+    entries: [(u16, u8, bool); N],
+    count: usize,
+    /// Some names did not fit and were dropped.
+    pub truncated: bool,
+}
+
+impl<const N: usize, const P: usize> NameList<N, P> {
+    pub const fn new() -> Self {
+        NameList { pool: [0; P], used: 0, entries: [(0, 0, false); N], count: 0, truncated: false }
+    }
+
+    pub fn clear(&mut self) {
+        self.used = 0;
+        self.count = 0;
+        self.truncated = false;
+    }
+
+    /// Add a name (at most 255 bytes); records truncation when full.
+    pub fn push(&mut self, name: &[u8], is_dir: bool) {
+        if name.len() > 255 || self.count == N || self.used + name.len() > P || P > u16::MAX as usize {
+            self.truncated = true;
+            return;
+        }
+        self.pool[self.used..self.used + name.len()].copy_from_slice(name);
+        self.entries[self.count] = (self.used as u16, name.len() as u8, is_dir);
+        self.used += name.len();
+        self.count += 1;
+    }
+
+    fn name(&self, index: usize) -> &[u8] {
+        let (start, len, _) = self.entries[index];
+        &self.pool[start as usize..start as usize + len as usize]
+    }
+
+    /// Sort by name, bytewise (the C locale order).
+    pub fn sort(&mut self) {
+        for i in 1..self.count {
+            let mut j = i;
+            while j > 0 && self.name(j - 1) > self.name(j) {
+                self.entries.swap(j - 1, j);
+                j -= 1;
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// Entry `index`: (name, is a directory).
+    pub fn get(&self, index: usize) -> (&[u8], bool) {
+        (self.name(index), self.entries[index].2)
+    }
+}
+
+impl<const N: usize, const P: usize> Default for NameList<N, P> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `ls` options: `-a` shows "." and "..", `-F` marks directories with "/".
+#[derive(Debug, Default, Eq, PartialEq)]
+pub struct LsArgs<'a> {
+    pub all: bool,
+    pub classify: bool,
+    pub operands: &'a [&'a str],
+}
+
+/// Parse `ls [-aF] [--] [PATH...]`. Returns the offending option on error.
+pub fn parse_ls_args<'a>(args: &'a [&'a str]) -> Result<LsArgs<'a>, &'a str> {
+    let mut parsed = LsArgs::default();
+    let mut index = 0;
+    while let Some(&arg) = args.get(index) {
+        if arg == "--" {
+            index += 1;
+            break;
+        }
+        if arg.len() < 2 || !arg.starts_with('-') {
+            break;
+        }
+        for flag in arg[1..].bytes() {
+            match flag {
+                b'a' => parsed.all = true,
+                b'F' => parsed.classify = true,
+                _ => return Err(arg),
+            }
+        }
+        index += 1;
+    }
+    parsed.operands = &args[index..];
+    Ok(parsed)
+}
+
+/// Up to 128 names / 8 KiB per directory; `ls` reports anything beyond.
+static mut LS_NAMES: NameList<128, 8192> = NameList::new();
+
+fn print_bytes(bytes: &[u8]) {
+    let _ = runtime::write_stdout(bytes);
+}
+
+/// `ls [-aF] [PATH...]` — list directory contents, sorted, one per line.
+/// A file operand prints its own name. With several operands each directory
+/// gets a "PATH:" header. Status 2 if an operand cannot be read.
+#[allow(static_mut_refs)]
+pub fn cmd_ls(args: &[&str]) -> i32 {
+    let parsed = match parse_ls_args(args) {
+        Ok(parsed) => parsed,
+        Err(option) => {
+            vibix_eprint("ls: invalid option ");
+            vibix_eprint(option);
+            vibix_eprint("\n");
+            return 2;
+        }
+    };
+    let here: [&str; 1] = ["."];
+    let operands = if parsed.operands.is_empty() { &here[..] } else { parsed.operands };
+    let headers = operands.len() > 1;
+    let mut status = 0;
+    for (position, &path) in operands.iter().enumerate() {
+        let mode = match runtime::stat_mode(path) {
+            Ok(mode) => mode,
+            Err(error) => {
+                report_error("ls", path, error);
+                status = 2;
+                continue;
+            }
+        };
+        if mode & runtime::S_IFMT != runtime::S_IFDIR {
+            print_bytes(path.as_bytes());
+            print_bytes(b"\n");
+            continue;
+        }
+        if headers {
+            if position > 0 {
+                print_bytes(b"\n");
+            }
+            print_bytes(path.as_bytes());
+            print_bytes(b":\n");
+        }
+        // SAFETY: single-threaded process; the list is used by one call at a time.
+        let names = unsafe { &mut LS_NAMES };
+        names.clear();
+        let fd = match runtime::open_read(path) {
+            Ok(fd) => fd,
+            Err(error) => {
+                report_error("ls", path, error);
+                status = 2;
+                continue;
+            }
+        };
+        let mut records = [0u8; runtime::DIRENT_SIZE * 4];
+        loop {
+            match runtime::getdents(fd, &mut records) {
+                Ok(0) => break,
+                Ok(count) => {
+                    for record in records.chunks(runtime::DIRENT_SIZE).take(count) {
+                        let (name, kind) = runtime::dirent_fields(record);
+                        if !parsed.all && (name == b"." || name == b"..") {
+                            continue;
+                        }
+                        names.push(name, kind == runtime::DT_DIR);
+                    }
+                }
+                Err(error) => {
+                    report_error("ls", path, error);
+                    status = 2;
+                    break;
+                }
+            }
+        }
+        runtime::close(fd);
+        names.sort();
+        for index in 0..names.len() {
+            let (name, is_dir) = names.get(index);
+            print_bytes(name);
+            if parsed.classify && is_dir {
+                print_bytes(b"/");
+            }
+            print_bytes(b"\n");
+        }
+        if names.truncated {
+            vibix_eprint("ls: ");
+            vibix_eprint(path);
+            vibix_eprint(": listing truncated (more than 128 entries)\n");
+            status = 1.max(status);
+        }
+    }
+    status
+}
+
+/// Apply `op` to each operand, reporting failures as `cmd: NAME: reason`.
+fn for_each_path(cmd: &str, args: &[&str], op: fn(&str) -> runtime::SysResult<()>) -> i32 {
+    if args.is_empty() {
+        vibix_eprint(cmd);
+        vibix_eprint(": missing operand\n");
+        return 1;
+    }
+    let mut status = 0;
+    for &name in args {
+        if let Err(error) = op(name) {
+            report_error(cmd, name, error);
+            status = 1;
+        }
+    }
+    status
+}
+
+/// `mkdir DIR...` — create directories (only under /tmp on VIBIX).
+pub fn cmd_mkdir(args: &[&str]) -> i32 {
+    for_each_path("mkdir", args, runtime::mkdir)
+}
+
+/// `rmdir DIR...` — remove empty directories.
+pub fn cmd_rmdir(args: &[&str]) -> i32 {
+    for_each_path("rmdir", args, runtime::rmdir)
+}
+
 #[cfg(test)]
 mod filter_tests {
-    use super::{lookup_env, parse_count, parse_rm_args, HeadLimit, RmArgs, WcCounts};
+    use super::{lookup_env, parse_count, parse_ls_args, parse_rm_args, HeadLimit, LsArgs, NameList, RmArgs, WcCounts};
+
+    #[test]
+    fn name_list_sorts_bytewise_and_keeps_kinds() {
+        let mut names: NameList<8, 64> = NameList::new();
+        for (name, dir) in [(&b"wc"[..], false), (b"cat", false), (b"d", true), (b"B", false)] {
+            names.push(name, dir);
+        }
+        names.sort();
+        let expected: [(&[u8], bool); 4] = [(b"B", false), (b"cat", false), (b"d", true), (b"wc", false)];
+        assert_eq!(names.len(), expected.len());
+        for (index, want) in expected.iter().enumerate() {
+            assert_eq!(names.get(index), *want);
+        }
+        assert!(!names.truncated);
+    }
+
+    #[test]
+    fn name_list_reports_overflow_instead_of_dropping_silently() {
+        let mut names: NameList<2, 8> = NameList::new();
+        names.push(b"abc", false);
+        names.push(b"def", false);
+        names.push(b"g", false); // entry table full
+        assert_eq!(names.len(), 2);
+        assert!(names.truncated);
+        names.clear();
+        names.push(b"123456789", false); // pool too small
+        assert!(names.is_empty() && names.truncated);
+    }
+
+    #[test]
+    fn ls_parses_combined_flags_and_operands() {
+        assert_eq!(parse_ls_args(&[]), Ok(LsArgs { all: false, classify: false, operands: &[] }));
+        assert_eq!(parse_ls_args(&["-aF", "/tmp"]), Ok(LsArgs { all: true, classify: true, operands: &["/tmp"] }));
+        assert_eq!(parse_ls_args(&["--", "-a"]), Ok(LsArgs { all: false, classify: false, operands: &["-a"] }));
+        assert_eq!(parse_ls_args(&["-l"]), Err("-l"));
+    }
 
     #[test]
     fn rm_parses_force_and_end_of_options() {
