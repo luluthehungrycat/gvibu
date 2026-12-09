@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- VIBIX `mv [-i] [-f] [-n] [-v] [--] SOURCE DEST` on the new VIBIX `rename`
+  syscall (35), with the host `mv` semantics (DEST is the new name; `-n` keeps
+  an existing DEST, `-i` asks on stderr and reads `y`/`yes` from stdin, `-v`
+  prints `renamed 'A' -> 'B'`). Unlike the host parser, operands after `--`
+  are kept and a third operand is an error (`specs/commands/mv.md`: exactly
+  two). `Invalid cross-device link` and `Invalid argument` texts. 4 host tests;
+  VIBIX behavior is tested by the VIBIX acceptance run (vibix `claude/vbfs-rename`).
 - VIBIX `edit FILE`: a modeless full-screen editor for the raw VIBIX terminal
   (`vibix-lib/src/edit.rs`). Arrows, Home/End, PgUp/PgDn, Backspace/Delete,
   Enter, tabs to 8 columns, horizontal scrolling and a status line (name,

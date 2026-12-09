@@ -32,6 +32,8 @@ pub const EPIPE: u64 = 32;
 pub const ENAMETOOLONG: u64 = 36;
 pub const EBUSY: u64 = 16;
 pub const ENOTEMPTY: u64 = 39;
+pub const EXDEV: u64 = 18;
+pub const EINVAL: u64 = 22;
 
 /// `open` flags understood by the VIBIX VFS.
 pub const O_RDONLY: i32 = 0;
@@ -54,6 +56,8 @@ pub fn error_text(error: SysError) -> &'static str {
         SysError::Errno(EROFS) => "Read-only file system",
         SysError::Errno(EPIPE) => "Broken pipe",
         SysError::Errno(ENAMETOOLONG) => "File name too long",
+        SysError::Errno(EXDEV) => "Invalid cross-device link",
+        SysError::Errno(EINVAL) => "Invalid argument",
         SysError::Errno(_) | SysError::FailureSentinel => "I/O error",
         SysError::WriteZero | SysError::InvalidWriteCount => "write failed",
     }
@@ -210,6 +214,14 @@ pub fn unlink(path: &str) -> SysResult<()> {
 pub fn mkdir(path: &str) -> SysResult<()> {
     let c_path = c_path(path)?;
     decode_raw(unsafe { sys::sys_mkdir(c_path.as_ptr()) }).map(|_| ())
+}
+
+/// Rename `old` to `new` (same file system; replaces a file or an empty
+/// directory of the same kind).
+pub fn rename(old: &str, new: &str) -> SysResult<()> {
+    let c_old = c_path(old)?;
+    let c_new = c_path(new)?;
+    decode_raw(unsafe { sys::sys_rename(c_old.as_ptr(), c_new.as_ptr()) }).map(|_| ())
 }
 
 /// Remove the empty directory `path`.
