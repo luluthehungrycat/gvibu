@@ -22,7 +22,11 @@ pub type SysResult<T> = Result<T, SysError>;
 pub const EAGAIN: u64 = 11;
 pub const ENOENT: u64 = 2;
 pub const EBADF: u64 = 9;
+pub const ENOTDIR: u64 = 20;
 pub const EISDIR: u64 = 21;
+pub const EEXIST: u64 = 17;
+pub const EFBIG: u64 = 27;
+pub const ENOSPC: u64 = 28;
 pub const EROFS: u64 = 30;
 pub const EPIPE: u64 = 32;
 pub const ENAMETOOLONG: u64 = 36;
@@ -35,7 +39,11 @@ pub fn error_text(error: SysError) -> &'static str {
     match error {
         SysError::Errno(ENOENT) => "No such file or directory",
         SysError::Errno(EBADF) => "Bad file descriptor",
+        SysError::Errno(ENOTDIR) => "Not a directory",
         SysError::Errno(EISDIR) => "Is a directory",
+        SysError::Errno(EEXIST) => "File exists",
+        SysError::Errno(EFBIG) => "File too large",
+        SysError::Errno(ENOSPC) => "No space left on device",
         SysError::Errno(EROFS) => "Read-only file system",
         SysError::Errno(EPIPE) => "Broken pipe",
         SysError::Errno(ENAMETOOLONG) => "File name too long",
@@ -125,16 +133,29 @@ where
     }
 }
 
-/// Open `path` read-only. Paths longer than 255 bytes are rejected.
-pub fn open_read(path: &str) -> SysResult<Fd> {
+/// Copy `path` into a NUL-terminated buffer. Paths longer than 255 bytes
+/// (or containing NUL) are rejected.
+fn c_path(path: &str) -> SysResult<[u8; 256]> {
     let mut c_path = [0u8; 256];
     if path.len() >= c_path.len() || path.as_bytes().contains(&0) {
         return Err(SysError::Errno(ENAMETOOLONG));
     }
     c_path[..path.len()].copy_from_slice(path.as_bytes());
+    Ok(c_path)
+}
+
+/// Open `path` read-only.
+pub fn open_read(path: &str) -> SysResult<Fd> {
+    let c_path = c_path(path)?;
     let raw = unsafe { sys::sys_open(c_path.as_ptr(), O_RDONLY, 0) };
     let fd = decode_raw(raw)?;
     Fd::from_raw(fd as i32).ok_or(SysError::FailureSentinel)
+}
+
+/// Remove the file name `path`.
+pub fn unlink(path: &str) -> SysResult<()> {
+    let c_path = c_path(path)?;
+    decode_raw(unsafe { sys::sys_unlink(c_path.as_ptr()) }).map(|_| ())
 }
 
 /// Close a descriptor, ignoring errors (nothing useful can be done).

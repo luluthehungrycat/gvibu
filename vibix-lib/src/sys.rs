@@ -68,6 +68,15 @@ core::arch::global_asm!(
     "RESTORE_CALLEE_SAVED",
     "ret",
     ".size gvibu_sys_close, .-gvibu_sys_close",
+    ".global gvibu_sys_unlink",
+    ".type gvibu_sys_unlink,@function",
+    "gvibu_sys_unlink:",
+    "SAVE_CALLEE_SAVED",
+    "mov rax, 31",
+    "syscall",
+    "RESTORE_CALLEE_SAVED",
+    "ret",
+    ".size gvibu_sys_unlink, .-gvibu_sys_unlink",
     ".global gvibu_sys_brk",
     ".type gvibu_sys_brk,@function",
     "gvibu_sys_brk:",
@@ -85,6 +94,7 @@ unsafe extern "C" {
     fn gvibu_sys_read(fd: i32, buffer: *mut u8, length: usize) -> u64;
     fn gvibu_sys_open(path: *const u8, flags: i32, mode: i32) -> u64;
     fn gvibu_sys_close(fd: i32) -> u64;
+    fn gvibu_sys_unlink(path: *const u8) -> u64;
     fn gvibu_sys_brk(addr: usize) -> u64;
 }
 
@@ -125,6 +135,16 @@ pub unsafe fn sys_open(path: *const u8, flags: i32, mode: i32) -> u64 {
 #[inline]
 pub fn sys_close(fd: i32) -> u64 {
     unsafe { gvibu_sys_close(fd) }
+}
+
+/// Remove a file name using syscall 31.
+///
+/// # Safety
+///
+/// `path` must point to a NUL-terminated string.
+#[inline]
+pub unsafe fn sys_unlink(path: *const u8) -> u64 {
+    unsafe { gvibu_sys_unlink(path) }
 }
 
 /// Query or update the kernel-managed process break using syscall 4.
