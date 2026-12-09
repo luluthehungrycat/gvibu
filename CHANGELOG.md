@@ -38,6 +38,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Updated parity tooling for legacy case schemas and both command registries
 - Hardened archive copies against same-file, destination-symlink, and recursive self-copy data loss; preserved dangling symlinks
 - Corrected grep stdin/dash parsing, recursive match status, and `--` operand handling
+- 2026-12-07: `vibix-lib` builds as an rlib only and installs its
+  `#[panic_handler]` through the default `panic-handler` feature. A `no_std`
+  VIBIX program can now depend on the runtime with `default-features = false`
+  and keep its own panic handler (checked with a scratch consumer crate built
+  for `x86_64-unknown-none`). Dropped the unused staticlib output, which forced
+  a panic handler on every consumer. `make -C vibix-lib elf` still builds the
+  multicall ELF; host tests: `cargo test --offline --target
+  x86_64-unknown-linux-gnu --lib` (11 passed)
 - Preserved date input time and returned ordinary errors for overflowing relative dates
 - Aligned Python and Rust `ls` feature flags and `rm` interactive/root-protection behavior
 

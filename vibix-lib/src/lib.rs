@@ -23,8 +23,11 @@ pub mod sys;
 pub mod runtime;
 
 // ── Panic handler ────────────────────────────────────────────────────────────
+//
+// Only one `#[panic_handler]` may exist in a final binary. Rlib consumers that
+// bring their own handler build with `default-features = false`.
 
-#[cfg(not(test))]
+#[cfg(all(not(test), feature = "panic-handler"))]
 #[panic_handler]
 fn lib_panic(info: &core::panic::PanicInfo<'_>) -> ! {
     // PanicInfo::message() returns PanicMessage which implements Display
