@@ -89,11 +89,14 @@ fn dispatch(cmd: &str, args: &[&str], env_vars: &[&str]) -> i32 {
         "echo" => gvibu_vibix::cmd_echo(args),
         "yes" => gvibu_vibix::cmd_yes(args),
         "printenv" => gvibu_vibix::cmd_printenv(args, Some(env_vars)),
+        "cat" => gvibu_vibix::cmd_cat(args),
+        "wc" => gvibu_vibix::cmd_wc(args),
+        "head" => gvibu_vibix::cmd_head(args),
 
         // Multicall binary name — default behavior
         "gvibu" | "vibix" => {
             if args.is_empty() {
-                gvibu_vibix::vibix_eprint("vibix: try true, false, echo, yes, printenv\n");
+                gvibu_vibix::vibix_eprint("vibix: try true, false, echo, yes, printenv, cat, wc, head\n");
                 1
             } else {
                 dispatch(args[0], &args[1..], env_vars)

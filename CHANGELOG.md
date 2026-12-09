@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- VIBIX `cat`, `wc` and `head` in the `vibix-lib` multicall binary, for shell
+  pipelines and redirections on VIBIX. They read files or stdin through a new
+  runtime `read` that retries `-EAGAIN` (VIBIX's "the call blocked, retry"
+  result) and treats 0 as end of file; `write_all` retries `-EAGAIN` too.
+  `wc` uses the std GVIBU column layout (`{:>7}` fields).
+- Runtime `open_read`, `close` and `error_text` (errno → message).
 - 60 Unix commands implemented with specs, Rust, and Python reference
 - Cross-platform support: Linux binary, WASM browser demo, Docker image
 - Man page generation for all 60 commands (`tooling/generate_manpages.py`)
@@ -21,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   VIBIT handoff scenarios, and image ownership boundaries
 
 ### Changed
+- VIBIX `printenv NAME` prints nothing and exits 1 when `NAME` is unset
+  (previously an empty line and status 0). The std `printenv` still has the
+  old behaviour.
+- VIBIX `yes` stops with status 1 when stdout fails instead of spinning (with
+  SIGPIPE's default action the kernel ends it with 141 first).
 - Fixed stale command status documentation (previously listed only 9 MVP commands)
 - Fixed man page generator for aliased commands (e.g. `test`/`[`)
 - Fixed WASM demo metadata to reflect actual command count

@@ -53,10 +53,14 @@ verification impact.
 - OpenSpec change `establish-gvibu-vibix-runtime` with proposal, design,
   capability specs, and tasks.
 
+- VIBIX `true`, `false`, `echo`, `printenv`, `yes`, `cat`, `wc` and `head` run
+  as external programs under VISH on VIBIX, including pipelines and
+  redirections, verified by the VIBIX repository's
+  `integration/acceptance.py` on KVM and TCG (2026-12-07).
+
 ### In progress
 
 - Handoff of `vibix-lib` to VIBIT and VISH as the shared runtime contract.
-- Image artifact manifest and finite VIBIT → VISH → GVIBU verification.
 - Broader VIBIX command migration after the first runtime consumer is proven.
 
 ### Not claimed

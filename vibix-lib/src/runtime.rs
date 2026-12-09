@@ -17,6 +17,33 @@ pub enum SysError {
 
 pub type SysResult<T> = Result<T, SysError>;
 
+/// The call blocked the process; retry it (VIBIX `SYSCALL.md`, "Blocking
+/// calls"). The kernel returns `-EAGAIN` once the process is woken.
+pub const EAGAIN: u64 = 11;
+pub const ENOENT: u64 = 2;
+pub const EBADF: u64 = 9;
+pub const EISDIR: u64 = 21;
+pub const EROFS: u64 = 30;
+pub const EPIPE: u64 = 32;
+pub const ENAMETOOLONG: u64 = 36;
+
+/// `open` flags understood by the VIBIX VFS.
+pub const O_RDONLY: i32 = 0;
+
+/// Human-readable text for the errno values VIBIX reports.
+pub fn error_text(error: SysError) -> &'static str {
+    match error {
+        SysError::Errno(ENOENT) => "No such file or directory",
+        SysError::Errno(EBADF) => "Bad file descriptor",
+        SysError::Errno(EISDIR) => "Is a directory",
+        SysError::Errno(EROFS) => "Read-only file system",
+        SysError::Errno(EPIPE) => "Broken pipe",
+        SysError::Errno(ENAMETOOLONG) => "File name too long",
+        SysError::Errno(_) | SysError::FailureSentinel => "I/O error",
+        SysError::WriteZero | SysError::InvalidWriteCount => "write failed",
+    }
+}
+
 /// Convert a raw VIBIX return value before using it as a successful value.
 #[inline]
 pub const fn decode_raw(raw: u64) -> SysResult<u64> {
@@ -68,6 +95,53 @@ pub fn write(fd: Fd, bytes: &[u8]) -> SysResult<usize> {
     }
 }
 
+/// Read up to `buf.len()` bytes from `fd`. `Ok(0)` is end of file.
+///
+/// A read that had to wait returns `-EAGAIN` after the wakeup; it is retried
+/// here, so callers only see data, end of file, or a real error.
+#[inline]
+pub fn read(fd: Fd, buf: &mut [u8]) -> SysResult<usize> {
+    read_with(fd, buf, |fd, buf| {
+        decode_raw(unsafe { sys::sys_read(fd.raw(), buf.as_mut_ptr(), buf.len()) })
+    })
+}
+
+/// Testable read implementation over an injected single-read function.
+#[inline]
+pub fn read_with<F>(fd: Fd, buf: &mut [u8], mut read_once: F) -> SysResult<usize>
+where
+    F: FnMut(Fd, &mut [u8]) -> SysResult<u64>,
+{
+    if buf.is_empty() {
+        return Ok(0);
+    }
+    loop {
+        match read_once(fd, buf) {
+            Err(SysError::Errno(EAGAIN)) => continue,
+            Err(error) => return Err(error),
+            Ok(count) if count as usize > buf.len() => return Err(SysError::InvalidWriteCount),
+            Ok(count) => return Ok(count as usize),
+        }
+    }
+}
+
+/// Open `path` read-only. Paths longer than 255 bytes are rejected.
+pub fn open_read(path: &str) -> SysResult<Fd> {
+    let mut c_path = [0u8; 256];
+    if path.len() >= c_path.len() || path.as_bytes().contains(&0) {
+        return Err(SysError::Errno(ENAMETOOLONG));
+    }
+    c_path[..path.len()].copy_from_slice(path.as_bytes());
+    let raw = unsafe { sys::sys_open(c_path.as_ptr(), O_RDONLY, 0) };
+    let fd = decode_raw(raw)?;
+    Fd::from_raw(fd as i32).ok_or(SysError::FailureSentinel)
+}
+
+/// Close a descriptor, ignoring errors (nothing useful can be done).
+pub fn close(fd: Fd) {
+    let _ = sys::sys_close(fd.raw());
+}
+
 /// Write all bytes, retrying short writes and rejecting zero progress.
 #[inline]
 pub fn write_all(fd: Fd, bytes: &[u8]) -> SysResult<()> {
@@ -82,7 +156,11 @@ where
 {
     let mut offset = 0;
     while offset < bytes.len() {
-        let count = write_once(fd, &bytes[offset..])?;
+        let count = match write_once(fd, &bytes[offset..]) {
+            // A full pipe blocked the writer; retry after the wakeup.
+            Err(SysError::Errno(EAGAIN)) => continue,
+            other => other?,
+        };
         if count == 0 {
             return Err(SysError::WriteZero);
         }
@@ -122,7 +200,10 @@ pub fn brk(addr: usize) -> SysResult<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{brk, decode_brk, decode_raw, write_all_with, Fd, SysError};
+    use super::{
+        brk, decode_brk, decode_raw, error_text, read_with, write_all_with, Fd, SysError, EAGAIN,
+        EBADF, ENOENT, EPIPE, EROFS,
+    };
 
     #[test]
     fn decodes_negative_errno() {
@@ -206,6 +287,54 @@ mod tests {
             Err(SysError::Errno(9))
         );
     }
+    #[test]
+    fn write_all_retries_after_blocking() {
+        let mut calls = 0;
+        write_all_with(Fd::STDOUT, b"ab", |_fd, bytes| {
+            calls += 1;
+            if calls == 1 {
+                decode_raw((-(EAGAIN as i64)) as u64).map(|_| 0)
+            } else {
+                Ok(bytes.len())
+            }
+        })
+        .unwrap();
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn write_all_reports_broken_pipe() {
+        assert_eq!(
+            write_all_with(Fd::STDOUT, b"x", |_fd, _bytes| {
+                decode_raw((-(EPIPE as i64)) as u64).map(|_| 1)
+            }),
+            Err(SysError::Errno(EPIPE))
+        );
+    }
+
+    #[test]
+    fn read_retries_eagain_and_reports_eof() {
+        let mut buf = [0u8; 4];
+        let mut script = [
+            Err(SysError::Errno(EAGAIN)),
+            Err(SysError::Errno(EAGAIN)),
+            Ok(3u64),
+        ]
+        .into_iter();
+        assert_eq!(read_with(Fd::STDIN, &mut buf, |_fd, _b| script.next().unwrap()), Ok(3));
+        assert_eq!(read_with(Fd::STDIN, &mut buf, |_fd, _b| Ok(0)), Ok(0));
+        assert_eq!(
+            read_with(Fd::STDIN, &mut buf, |_fd, _b| Err(SysError::Errno(EBADF))),
+            Err(SysError::Errno(EBADF))
+        );
+    }
+
+    #[test]
+    fn errno_text_covers_redirection_failures() {
+        assert_eq!(error_text(SysError::Errno(ENOENT)), "No such file or directory");
+        assert_eq!(error_text(SysError::Errno(EROFS)), "Read-only file system");
+    }
+
     #[test]
     fn brk_failure_is_not_a_pointer() {
         assert_eq!(decode_brk(u64::MAX), Err(SysError::FailureSentinel));
