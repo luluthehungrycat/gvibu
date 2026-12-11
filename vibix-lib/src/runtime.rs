@@ -241,6 +241,7 @@ pub const DT_DIR: u8 = 4;
 /// File type bits of `st_mode` (offset 24 of the 144-byte `struct stat`).
 pub const S_IFMT: u32 = 0o170000;
 pub const S_IFDIR: u32 = 0o040000;
+pub const S_IFREG: u32 = 0o100000;
 
 /// `st_mode` of `path`.
 pub fn stat_mode(path: &str) -> SysResult<u32> {

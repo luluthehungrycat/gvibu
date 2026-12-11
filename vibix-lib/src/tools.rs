@@ -147,8 +147,11 @@ fn copy_file(source: &str, dest: &str) -> i32 {
         Ok(ident) => ident,
         Err(error) => return cp_complain(&["cannot stat '", source, "': ", runtime::error_text(error)]),
     };
-    if src_mode & runtime::S_IFMT == runtime::S_IFDIR {
-        return cp_complain(&["-r not specified; omitting directory '", source, "'"]);
+    match src_mode & runtime::S_IFMT {
+        runtime::S_IFREG => {}
+        runtime::S_IFDIR => return cp_complain(&["-r not specified; omitting directory '", source, "'"]),
+        // A device such as /dev/zero would never reach end of file.
+        _ => return cp_complain(&["'", source, "' is not a regular file"]),
     }
     // Truncating dest would empty the source too. Initramfs files all report
     // ino 0, but they are read-only, so opening one for writing fails anyway.
@@ -474,12 +477,22 @@ pub struct TailWindow<'a> {
     window: &'a mut [u8],
     next: usize,
     full: bool,
-    dropped: bool,
+    /// The newest byte pushed out of the window, if any was.
+    last_dropped: Option<u8>,
+}
+
+/// What `TailWindow::take` kept of a stream.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Kept<'a> {
+    /// The newest bytes, oldest first.
+    pub bytes: &'a [u8],
+    /// Older input was dropped and `bytes` starts in the middle of a line.
+    pub cut_line: bool,
 }
 
 impl<'a> TailWindow<'a> {
     pub fn new(window: &'a mut [u8]) -> Self {
-        TailWindow { window, next: 0, full: false, dropped: false }
+        TailWindow { window, next: 0, full: false, last_dropped: None }
     }
 
     pub fn feed(&mut self, mut chunk: &[u8]) {
@@ -487,7 +500,9 @@ impl<'a> TailWindow<'a> {
         while !chunk.is_empty() {
             let take = core::cmp::min(chunk.len(), size - self.next);
             if self.full {
-                self.dropped = true;
+                // Bytes next..next+take are the oldest; the last of them is
+                // the newest byte dropped by this write.
+                self.last_dropped = Some(self.window[self.next + take - 1]);
             }
             self.window[self.next..self.next + take].copy_from_slice(&chunk[..take]);
             self.next += take;
@@ -499,20 +514,19 @@ impl<'a> TailWindow<'a> {
         }
     }
 
-    /// The kept bytes, oldest first, and whether older input was dropped.
-    /// Resets the window for the next input.
-    pub fn take(&mut self) -> (&[u8], bool) {
-        let dropped = self.dropped || (self.full && self.next > 0);
-        let kept = if self.full {
-            self.window.rotate_left(self.next);
+    /// The kept bytes and whether they start mid-line. Resets the window
+    /// for the next input.
+    pub fn take(&mut self) -> Kept<'_> {
+        let cut_line = matches!(self.last_dropped, Some(byte) if byte != b'\n');
+        let next = core::mem::take(&mut self.next);
+        let bytes = if core::mem::take(&mut self.full) {
+            self.window.rotate_left(next);
             &self.window[..]
         } else {
-            &self.window[..self.next]
+            &self.window[..next]
         };
-        self.next = 0;
-        self.full = false;
-        self.dropped = false;
-        (kept, dropped)
+        self.last_dropped = None;
+        Kept { bytes, cut_line }
     }
 }
 
@@ -559,7 +573,14 @@ pub fn cmd_tail(args: &[&str]) -> i32 {
     for_each_input("tail", rest, |fd: Fd, name| {
         let mut buf = [0u8; CHUNK];
         loop {
-            let read = runtime::read(fd, &mut buf)?;
+            let read = match runtime::read(fd, &mut buf) {
+                Ok(read) => read,
+                Err(error) => {
+                    // Forget this input so the next one starts empty.
+                    window.take();
+                    return Err(error);
+                }
+            };
             if read == 0 {
                 break;
             }
@@ -571,10 +592,10 @@ pub fn cmd_tail(args: &[&str]) -> i32 {
             runtime::write_stdout(b" <==\n")?;
             first_file = false;
         }
-        let (kept, dropped) = window.take();
-        let start = match last_lines_start(kept, count) {
+        let kept = window.take();
+        let start = match last_lines_start(kept.bytes, count) {
             Some(start) => start,
-            None if dropped => {
+            None if kept.cut_line => {
                 vibix_eprint("tail: ");
                 vibix_eprint(name);
                 vibix_eprint(": last lines exceed 256 KiB\n");
@@ -582,7 +603,7 @@ pub fn cmd_tail(args: &[&str]) -> i32 {
             }
             None => 0,
         };
-        runtime::write_stdout(&kept[start..])
+        runtime::write_stdout(&kept.bytes[start..])
     })
 }
 
@@ -732,17 +753,33 @@ mod tests {
 
     #[test]
     fn tail_window_keeps_the_newest_bytes_in_order() {
+        let kept = |bytes: &'static [u8], cut_line| Kept { bytes, cut_line };
         let mut memory = [0u8; 8];
         let mut window = TailWindow::new(&mut memory);
         window.feed(b"abc");
-        assert_eq!(window.take(), (&b"abc"[..], false));
+        assert_eq!(window.take(), kept(b"abc", false));
         window.feed(b"0123456");
         window.feed(b"789ab");
-        assert_eq!(window.take(), (&b"456789ab"[..], true));
+        assert_eq!(window.take(), kept(b"456789ab", true));
         window.feed(b"01234567");
-        assert_eq!(window.take(), (&b"01234567"[..], false));
+        assert_eq!(window.take(), kept(b"01234567", false));
         window.feed(b"0123456789abcdefghij");
-        assert_eq!(window.take(), (&b"cdefghij"[..], true));
+        assert_eq!(window.take(), kept(b"cdefghij", true));
+    }
+
+    #[test]
+    fn tail_window_cut_after_a_newline_keeps_whole_lines() {
+        // Review case: window of 4, "ab\nc\nd\n" keeps "c\nd\n", which is
+        // exactly the last two lines, not a cut line.
+        let mut memory = [0u8; 4];
+        let mut window = TailWindow::new(&mut memory);
+        window.feed(b"ab\nc\nd\n");
+        let kept = window.take();
+        assert_eq!(kept, Kept { bytes: b"c\nd\n", cut_line: false });
+        assert_eq!(last_lines_start(kept.bytes, 2), None);
+        window.feed(b"ab");
+        window.feed(b"cdef");
+        assert!(window.take().cut_line);
     }
 
     #[test]
