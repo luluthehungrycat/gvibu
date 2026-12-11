@@ -146,8 +146,9 @@ fn copy_file(source: &str, dest: &str) -> i32 {
     copy_into(source, dest).0
 }
 
-/// [`copy_file`], also reporting whether `dest` was opened for writing, and
-/// so may have been created or truncated, whatever the status.
+/// [`copy_file`], also reporting whether opening `dest` for writing was
+/// attempted, and so may have created or truncated it, whatever the status:
+/// VIBIX creates and truncates before it can still fail with ENFILE/EMFILE.
 fn copy_into(source: &str, dest: &str) -> (i32, bool) {
     let fail = |status| (status, false);
     let (src_dev, src_ino, src_mode) = match runtime::stat_ident(source) {
@@ -180,7 +181,7 @@ fn copy_into(source: &str, dest: &str) -> (i32, bool) {
         Ok(fd) => fd,
         Err(error) => {
             runtime::close(input);
-            return fail(cp_complain(&["cannot create '", dest, "': ", runtime::error_text(error)]));
+            return (cp_complain(&["cannot create '", dest, "': ", runtime::error_text(error)]), true);
         }
     };
     let mut buf = [0u8; 4096];
@@ -260,9 +261,9 @@ enum Conflict {
     LaterSource,
 }
 
-/// `written[i]` says whether `sources[i]` was copied into `target`; a source
-/// that failed before `dest` was opened left it untouched, so a later source
-/// with the same name may still be copied.
+/// `written[i]` says whether `sources[i]` got as far as opening its
+/// destination in `target`; a source that failed before that left it
+/// untouched, so a later source with the same name may still be copied.
 fn dest_conflict(target: &str, sources: &[&str], written: &[bool], index: usize, dest: &str) -> Option<Conflict> {
     // Copying a file onto itself is reported by copy_file as such.
     let own = runtime::stat_ident(sources[index]).ok();
