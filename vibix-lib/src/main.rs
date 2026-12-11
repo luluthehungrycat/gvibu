@@ -106,7 +106,7 @@ pub unsafe extern "C" fn gvibu_rust_entry(
     let (cmd_name, cmd_args) = if args.is_empty() {
         ("vibix", &[][..])
     } else {
-        let name = args[0].rsplit('/').next().unwrap_or(args[0]);
+        let name = args[0].trim_end_matches('/').rsplit('/').next().unwrap_or(args[0]);
         (name, &args[1..])
     };
     sys::sys_exit(dispatch(cmd_name, cmd_args, &env_buf[..env_count]));
@@ -131,11 +131,17 @@ fn dispatch(cmd: &str, args: &[&str], env_vars: &[&str]) -> i32 {
         "rmdir" => gvibu_vibix::cmd_rmdir(args),
         "mv" => gvibu_vibix::cmd_mv(args),
         "edit" => gvibu_vibix::cmd_edit(args),
+        "cp" => gvibu_vibix::cmd_cp(args),
+        "pwd" => gvibu_vibix::cmd_pwd(args),
+        "env" => gvibu_vibix::cmd_env(args, env_vars),
+        "grep" => gvibu_vibix::cmd_grep(args),
+        "tail" => gvibu_vibix::cmd_tail(args),
+        "ps" => gvibu_vibix::cmd_ps(args),
 
         // Multicall binary name — default behavior
         "gvibu" | "vibix" => {
             if args.is_empty() {
-                gvibu_vibix::vibix_eprint("vibix: try true, false, echo, yes, printenv, cat, wc, head, rm, ls, mkdir, rmdir, mv, edit\n");
+                gvibu_vibix::vibix_eprint("vibix: try true, false, echo, yes, printenv, cat, wc, head, rm, ls, mkdir, rmdir, mv, edit, cp, pwd, env, grep, tail, ps\n");
                 1
             } else {
                 dispatch(args[0], &args[1..], env_vars)

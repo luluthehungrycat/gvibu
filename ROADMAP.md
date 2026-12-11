@@ -65,6 +65,13 @@ verification impact.
   keys, save, unsaved-quit warning, read-only save errors (acceptance,
   2026-12-08). It takes its text, screen and stack memory from `brk`, which
   the acceptance run shows returned in full at exit.
+- VIBIX `cp`, `pwd`, `env`, `grep`, `tail` and `ps` (`vibix-lib/src/tools.rs`),
+  each checked in the guest by the VIBIX acceptance run under KVM (2026-12-11).
+  `ps` reads the kernel process table through VIBIX syscall 38 (`getprocs`).
+  Subsets only: `cp` copies regular files (no options); `grep [-i] [-v] [-n]
+  [-c]` matches literals with `.`, `*`, `^`, `$`; `env [-i] [NAME=VALUE...]`
+  cannot run a command; `tail [-n N]` keeps the newest 256 KiB; `ps` has no
+  options.
 
 ### In progress
 

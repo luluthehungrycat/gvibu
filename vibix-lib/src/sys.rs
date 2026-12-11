@@ -246,3 +246,23 @@ pub unsafe fn sys_ioctl(fd: i32, request: u64, arg: *mut u8) -> u64 {
 pub unsafe fn sys_rename(old: *const u8, new: *const u8) -> u64 {
     unsafe { gvibu_syscall3(35, old as u64, new as u64, 0) }
 }
+
+/// Copy the working directory, NUL-terminated, into `buf` using syscall 27.
+///
+/// # Safety
+///
+/// `buf` must have `size` writable bytes.
+#[inline]
+pub unsafe fn sys_getcwd(buf: *mut u8, size: usize) -> u64 {
+    unsafe { gvibu_syscall3(27, buf as u64, size as u64, 0) }
+}
+
+/// Describe every process in 48-byte records using syscall 38.
+///
+/// # Safety
+///
+/// `buf` must have `len` writable bytes.
+#[inline]
+pub unsafe fn sys_getprocs(buf: *mut u8, len: usize) -> u64 {
+    unsafe { gvibu_syscall3(38, buf as u64, len as u64, 0) }
+}
