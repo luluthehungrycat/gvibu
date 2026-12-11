@@ -23,8 +23,10 @@ extern crate std;
 pub mod sys;
 pub mod runtime;
 pub mod edit;
+pub mod tools;
 
 pub use edit::cmd_edit;
+pub use tools::{cmd_cp, cmd_env, cmd_grep, cmd_ps, cmd_pwd, cmd_tail};
 
 // ── Panic handler ────────────────────────────────────────────────────────────
 //
@@ -314,10 +316,10 @@ pub fn lookup_env<'a>(vars: &[&'a str], name: &str) -> Option<&'a str> {
 // ── Stream filters: cat, wc, head ────────────────────────────────────────────
 
 /// Size of the stack buffer the stream filters read into.
-const CHUNK: usize = 512;
+pub(crate) const CHUNK: usize = 512;
 
 /// Report `cmd: name: reason` on stderr.
-fn report_error(cmd: &str, name: &str, error: runtime::SysError) {
+pub(crate) fn report_error(cmd: &str, name: &str, error: runtime::SysError) {
     vibix_eprint(cmd);
     vibix_eprint(": ");
     vibix_eprint(name);
@@ -328,7 +330,7 @@ fn report_error(cmd: &str, name: &str, error: runtime::SysError) {
 
 /// Open each operand (`-` or none means stdin) and hand its descriptor to
 /// `each`. Returns 1 if any operand failed, else 0.
-fn for_each_input<F>(cmd: &str, operands: &[&str], mut each: F) -> i32
+pub(crate) fn for_each_input<F>(cmd: &str, operands: &[&str], mut each: F) -> i32
 where
     F: FnMut(runtime::Fd, &str) -> Result<(), runtime::SysError>,
 {
@@ -402,7 +404,7 @@ impl WcCounts {
 }
 
 /// Write `value` right-aligned in at least `width` columns.
-fn print_padded(value: usize, width: usize) {
+pub(crate) fn print_padded(value: usize, width: usize) {
     let mut digits = [0u8; 20];
     let mut len = 0;
     let mut rest = value;
@@ -506,7 +508,7 @@ impl HeadLimit {
 }
 
 /// Parse a decimal line count.
-fn parse_count(text: &str) -> Option<usize> {
+pub(crate) fn parse_count(text: &str) -> Option<usize> {
     if text.is_empty() {
         return None;
     }

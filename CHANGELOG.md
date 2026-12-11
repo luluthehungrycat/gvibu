@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (2026-12-11)
+- VIBIX `cp [--] SOURCE DEST` and `cp SOURCE... DIRECTORY`: regular files only; refuses a
+  directory source (`-r not specified`) and copying a file onto itself (same `st_dev` and
+  `st_ino`; initramfs files, which all have ino 0, are read-only anyway).
+- VIBIX `pwd [-L|-P]` (getcwd, syscall 27) and `env [-i] [NAME=VALUE...]` (a name keeps the
+  position where it first appears and takes its last value; a COMMAND operand exits 125).
+- VIBIX `grep [-i] [-v] [-n] [-c] [--] PATTERN [FILE...]`: literals, `.`, `*`, `^`, `$`;
+  `FILE:` prefixes with several files; exit 0/1/2; lines up to 4096 bytes.
+- VIBIX `tail [-n N] [FILE...]`: the last N lines from the newest 256 KiB of each input (a
+  `brk` window), `==> FILE <==` headers with several files.
+- VIBIX `ps`: PID, parent, group, state (R/S/Z) and program name of every process, sorted
+  by PID, from VIBIX `getprocs` (syscall 38, vibix `claude/proc-list`).
+- `runtime::{stat_ident, getcwd, getprocs, brk_buffer}`; `edit` uses `brk_buffer`.
+  8 new host tests (47 in all with `cargo test --offline --target x86_64-unknown-linux-gnu --lib`).
+
 ### Fixed
 - VIBIX `echo` ignored write errors and exited 0 (seen as `echo x > /data/f` on a full
   VBFS disk). `vibix_print`/`vibix_putchar` now record the first stdout error

@@ -654,14 +654,7 @@ fn save(path: &str, text: &Text) -> Result<usize, SysError> {
 
 /// Bytes of free memory from `brk`, never released: the process exits.
 fn allocate(size: usize) -> Option<&'static mut [u8]> {
-    let start = runtime::brk(0).ok()?;
-    let end = runtime::brk(start.checked_add(size)?).ok()?;
-    if end < start + size {
-        return None;
-    }
-    // SAFETY: the kernel mapped [start, end) for this process, zero-filled,
-    // and nothing else refers to it.
-    Some(unsafe { core::slice::from_raw_parts_mut(start as *mut u8, size) })
+    runtime::brk_buffer(size)
 }
 
 pub fn cmd_edit(args: &[&str]) -> i32 {

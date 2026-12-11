@@ -250,6 +250,49 @@ pub fn stat_mode(path: &str) -> SysResult<u32> {
     Ok(u32::from_ne_bytes([statbuf[24], statbuf[25], statbuf[26], statbuf[27]]))
 }
 
+/// Device, inode and `st_mode` of `path`; `(dev, ino)` names one file.
+pub fn stat_ident(path: &str) -> SysResult<(u64, u64, u32)> {
+    let c_path = c_path(path)?;
+    let mut statbuf = [0u8; 144];
+    decode_raw(unsafe { sys::sys_stat(c_path.as_ptr(), statbuf.as_mut_ptr()) })?;
+    let word = |at: usize| {
+        let mut bytes = [0u8; 8];
+        bytes.copy_from_slice(&statbuf[at..at + 8]);
+        u64::from_ne_bytes(bytes)
+    };
+    let mode = u32::from_ne_bytes([statbuf[24], statbuf[25], statbuf[26], statbuf[27]]);
+    Ok((word(0), word(8), mode))
+}
+
+/// The working directory, read into `buf`.
+pub fn getcwd(buf: &mut [u8]) -> SysResult<&[u8]> {
+    decode_raw(unsafe { sys::sys_getcwd(buf.as_mut_ptr(), buf.len()) })?;
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    Ok(&buf[..len])
+}
+
+/// Size of one `getprocs` record: `u32 pid, ppid, pgid, state`, then a
+/// NUL-padded 32-byte program name.
+pub const PROC_RECORD_SIZE: usize = 48;
+
+/// Fill `buf` with process records. Returns how many processes exist, which
+/// is more than were written when `buf` is too small.
+pub fn getprocs(buf: &mut [u8]) -> SysResult<usize> {
+    decode_raw(unsafe { sys::sys_getprocs(buf.as_mut_ptr(), buf.len()) }).map(|n| n as usize)
+}
+
+/// Bytes of free memory from `brk`, never released (the process exits).
+pub fn brk_buffer(size: usize) -> Option<&'static mut [u8]> {
+    let start = brk(0).ok()?;
+    let end = brk(start.checked_add(size)?).ok()?;
+    if end < start + size {
+        return None;
+    }
+    // SAFETY: the kernel mapped [start, end) for this process only and
+    // nothing else refers to it.
+    Some(unsafe { core::slice::from_raw_parts_mut(start as *mut u8, size) })
+}
+
 /// Read directory records into `buf` (a multiple of `DIRENT_SIZE` bytes).
 /// Returns the number of records; 0 at the end of the directory.
 pub fn getdents(fd: Fd, buf: &mut [u8]) -> SysResult<usize> {
