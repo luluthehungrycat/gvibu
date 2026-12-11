@@ -245,6 +245,11 @@ enum Conflict {
 }
 
 fn dest_conflict(target: &str, sources: &[&str], index: usize, dest: &str) -> Option<Conflict> {
+    // Copying a file onto itself is reported by copy_file as such.
+    let own = runtime::stat_ident(sources[index]).ok();
+    if matches!((own, runtime::stat_ident(dest)), (Some((d, i, _)), Ok((dd, di, _))) if (d, i) == (dd, di) && i != 0) {
+        return None;
+    }
     for earlier in &sources[..index] {
         let mut buf = [0u8; 256];
         if join_into(target, earlier, &mut buf) == Some(dest) {
