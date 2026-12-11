@@ -19,10 +19,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `brk` window), `==> FILE <==` headers with several files. Review fixes before merge: a
   window cut right after a newline holds whole lines (was a false "exceed 256 KiB" error),
   and a read error no longer leaves bytes of one file in the next file's output.
+  Review round 1 (GPT-6.2 Sol), fixed before merge: `cp SOURCE... DIR` will not overwrite a
+  later source operand or a name it just created (`cp a/f d/f d` kept `d/f` only after
+  losing it); `cp` refuses a non-regular destination (`cp f /dev/null` reported success);
+  `tail` exits 1 when the requested lines do not fit its window, also when the window starts
+  at a line boundary; the window is emptied at the start of every input (a failed header
+  write left bytes behind); `grep` matches by simulating all positions at once
+  (O(line × pattern)) instead of backtracking, which stalled on `^a*a*…a*b$`;
+  `runtime::brk_buffer` is `unsafe` (a safe caller could rewind the break and alias it);
+  `ps` reports a failed write of a process name.
 - VIBIX `ps`: PID, parent, group, state (R/S/Z) and program name of every process, sorted
   by PID, from VIBIX `getprocs` (syscall 38, vibix `claude/proc-list`).
 - `runtime::{stat_ident, getcwd, getprocs, brk_buffer}`; `edit` uses `brk_buffer`.
-  9 new host tests (48 in all with `cargo test --offline --target x86_64-unknown-linux-gnu --lib`).
+  11 new host tests (50 in all with `cargo test --offline --target x86_64-unknown-linux-gnu --lib`).
 
 ### Fixed
 - VIBIX `echo` ignored write errors and exited 0 (seen as `echo x > /data/f` on a full

@@ -283,7 +283,13 @@ pub fn getprocs(buf: &mut [u8]) -> SysResult<usize> {
 }
 
 /// Bytes of free memory from `brk`, never released (the process exits).
-pub fn brk_buffer(size: usize) -> Option<&'static mut [u8]> {
+///
+/// # Safety
+///
+/// The caller must not move the break below the end of the returned region
+/// (with `brk`) while the slice is in use, and must not reach the region
+/// through any other pointer; otherwise two live `&mut` could alias.
+pub unsafe fn brk_buffer(size: usize) -> Option<&'static mut [u8]> {
     let start = brk(0).ok()?;
     let end = brk(start.checked_add(size)?).ok()?;
     if end < start + size {

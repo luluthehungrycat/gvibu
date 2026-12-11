@@ -72,7 +72,7 @@ impl Write for VibixStderr {
 /// `u64::MAX` = a non-errno failure, else the errno).
 static STDOUT_ERROR: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-fn note_stdout(result: runtime::SysResult<()>) {
+pub(crate) fn note_stdout(result: runtime::SysResult<()>) {
     if let Err(error) = result {
         let code = match error {
             runtime::SysError::Errno(n) if n != 0 => n,

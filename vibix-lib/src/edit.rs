@@ -654,7 +654,9 @@ fn save(path: &str, text: &Text) -> Result<usize, SysError> {
 
 /// Bytes of free memory from `brk`, never released: the process exits.
 fn allocate(size: usize) -> Option<&'static mut [u8]> {
-    runtime::brk_buffer(size)
+    // SAFETY: the editor only ever grows the break, and each region is
+    // handed to exactly one owner.
+    unsafe { runtime::brk_buffer(size) }
 }
 
 pub fn cmd_edit(args: &[&str]) -> i32 {

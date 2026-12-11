@@ -155,9 +155,14 @@ fn copy_file(source: &str, dest: &str) -> i32 {
     }
     // Truncating dest would empty the source too. Initramfs files all report
     // ino 0, but they are read-only, so opening one for writing fails anyway.
-    if let Ok((dev, ino, _)) = runtime::stat_ident(dest) {
+    if let Ok((dev, ino, mode)) = runtime::stat_ident(dest) {
         if (dev, ino) == (src_dev, src_ino) && ino != 0 {
             return cp_complain(&["'", source, "' and '", dest, "' are the same file"]);
+        }
+        // Only regular files are copied, in both directions: a device such
+        // as /dev/null would swallow the copy and report success.
+        if mode & runtime::S_IFMT != runtime::S_IFREG {
+            return cp_complain(&["cannot overwrite non-regular file '", dest, "'"]);
         }
     }
     let input = match runtime::open_read(source) {
@@ -213,75 +218,159 @@ pub fn cmd_cp(args: &[&str]) -> i32 {
         return copy_file(sources[0], target);
     }
     let mut status = 0;
-    for source in sources {
+    for (index, source) in sources.iter().enumerate() {
         let mut buf = [0u8; 256];
-        status |= match join_into(target, source, &mut buf) {
-            Some(dest) => copy_file(source, dest),
-            None => cp_complain(&["'", target, "/", source, "': File name too long"]),
+        let Some(dest) = join_into(target, source, &mut buf) else {
+            status |= cp_complain(&["'", target, "/", source, "': File name too long"]);
+            continue;
+        };
+        status |= match dest_conflict(target, sources, index, dest) {
+            Some(Conflict::JustCreated) => cp_complain(&["will not overwrite just-created '", dest, "'"]),
+            Some(Conflict::LaterSource) => {
+                cp_complain(&["will not overwrite '", dest, "': it is also a later source operand"])
+            }
+            None => copy_file(source, dest),
         };
     }
     status
+}
+
+/// Why `cp SOURCE... DIRECTORY` must not write `dest` for `sources[index]`.
+#[derive(Debug, Eq, PartialEq)]
+enum Conflict {
+    /// An earlier source was already copied to the same name.
+    JustCreated,
+    /// `dest` is a source still to be copied; writing it would lose its bytes.
+    LaterSource,
+}
+
+fn dest_conflict(target: &str, sources: &[&str], index: usize, dest: &str) -> Option<Conflict> {
+    for earlier in &sources[..index] {
+        let mut buf = [0u8; 256];
+        if join_into(target, earlier, &mut buf) == Some(dest) {
+            return Some(Conflict::JustCreated);
+        }
+    }
+    let (dev, ino, _) = runtime::stat_ident(dest).ok()?;
+    if ino == 0 {
+        return None;
+    }
+    let later = sources[index + 1..]
+        .iter()
+        .any(|later| matches!(runtime::stat_ident(later), Ok((d, i, _)) if (d, i) == (dev, ino)));
+    later.then_some(Conflict::LaterSource)
 }
 
 // ── grep ─────────────────────────────────────────────────────────────────────
 
 /// Longest line `grep` handles, newline excluded.
 pub const LINE_MAX: usize = 4096;
-/// Longest pattern; bounds the matcher's recursion (one level per `*`).
+/// Longest pattern.
 pub const PATTERN_MAX: usize = 256;
 
 fn same(a: u8, b: u8, icase: bool) -> bool {
     a == b || (icase && a.eq_ignore_ascii_case(&b))
 }
 
-/// Match `re` at the start of `text`.
-fn match_here(mut re: &[u8], mut text: &[u8], icase: bool) -> bool {
-    loop {
-        match re {
-            [] => return true,
-            [c, b'*', rest @ ..] => return match_star(*c, rest, text, icase),
-            [b'$'] => return text.is_empty(),
-            [c, rest @ ..] => match text {
-                [t, more @ ..] if *c == b'.' || same(*c, *t, icase) => {
-                    re = rest;
-                    text = more;
-                }
-                _ => return false,
-            },
-        }
+/// One pattern item: a byte (or `.`, any byte), optionally repeated (`*`).
+#[derive(Clone, Copy, Default)]
+struct Item {
+    byte: u8,
+    any: bool,
+    star: bool,
+}
+
+/// Set of pattern positions 0..=PATTERN_MAX (position = items matched).
+#[derive(Clone, Copy, Default, PartialEq)]
+struct States([u64; PATTERN_MAX / 64 + 1]);
+
+impl States {
+    fn add(&mut self, at: usize) {
+        self.0[at / 64] |= 1 << (at % 64);
+    }
+    fn has(&self, at: usize) -> bool {
+        self.0[at / 64] & (1 << (at % 64)) != 0
+    }
+    fn is_empty(&self) -> bool {
+        self.0.iter().all(|word| *word == 0)
     }
 }
 
-/// Match `c*` followed by `re` at the start of `text` (shortest first).
-fn match_star(c: u8, re: &[u8], mut text: &[u8], icase: bool) -> bool {
-    loop {
-        if match_here(re, text, icase) {
-            return true;
+/// A compiled pattern: `^`, items, `$`.
+struct Pattern {
+    items: [Item; PATTERN_MAX],
+    len: usize,
+    anchored_start: bool,
+    anchored_end: bool,
+}
+
+impl Pattern {
+    /// `^` is special only first and `$` only last; `c*` repeats `c`.
+    fn compile(pattern: &[u8]) -> Self {
+        let mut compiled = Pattern { items: [Item::default(); PATTERN_MAX], len: 0, anchored_start: false, anchored_end: false };
+        let mut rest = pattern;
+        if let [b'^', after @ ..] = rest {
+            compiled.anchored_start = true;
+            rest = after;
         }
-        match text {
-            [t, more @ ..] if c == b'.' || same(c, *t, icase) => text = more,
-            _ => return false,
+        if let [before @ .., b'$'] = rest {
+            compiled.anchored_end = true;
+            rest = before;
         }
+        while let [c, after @ ..] = rest {
+            let star = after.first() == Some(&b'*');
+            compiled.items[compiled.len] = Item { byte: *c, any: *c == b'.', star };
+            compiled.len += 1;
+            rest = if star { &after[1..] } else { after };
+        }
+        compiled
+    }
+
+    /// Add the positions reachable by skipping starred items.
+    fn close(&self, states: &mut States) {
+        for at in 0..self.len {
+            if states.has(at) && self.items[at].star {
+                states.add(at + 1);
+            }
+        }
+    }
+
+    /// Simulate all match attempts at once: O(line × pattern), never
+    /// exponential (a backtracking matcher stalls on `^a*a*...a*b$`).
+    fn matches(&self, line: &[u8], icase: bool) -> bool {
+        let mut current = States::default();
+        current.add(0);
+        self.close(&mut current);
+        for &byte in line {
+            if current.has(self.len) && !self.anchored_end {
+                return true;
+            }
+            let mut next = States::default();
+            for at in 0..self.len {
+                let item = self.items[at];
+                if current.has(at) && (item.any || same(item.byte, byte, icase)) {
+                    next.add(if item.star { at } else { at + 1 });
+                }
+            }
+            if !self.anchored_start {
+                next.add(0);
+            }
+            self.close(&mut next);
+            if next.is_empty() {
+                return false;
+            }
+            current = next;
+        }
+        current.has(self.len)
     }
 }
 
 /// Whether `line` contains a match for `pattern`, a basic regular
 /// expression limited to literal bytes, `.`, `*`, and the anchors `^` and
-/// `$` (no brackets, groups or escapes).
+/// `$` (no brackets, groups or escapes). `pattern` is at most `PATTERN_MAX`
+/// bytes (`parse_grep_args` enforces it).
 pub fn grep_match(pattern: &[u8], line: &[u8], icase: bool) -> bool {
-    if let [b'^', rest @ ..] = pattern {
-        return match_here(rest, line, icase);
-    }
-    let mut text = line;
-    loop {
-        if match_here(pattern, text, icase) {
-            return true;
-        }
-        match text {
-            [_, more @ ..] => text = more,
-            [] => return false,
-        }
-    }
+    Pattern::compile(&pattern[..pattern.len().min(PATTERN_MAX)]).matches(line, icase)
 }
 
 /// `grep` options.
@@ -384,7 +473,7 @@ pub fn cmd_grep(args: &[&str]) -> i32 {
             return 2;
         }
     };
-    let pattern = parsed.pattern.as_bytes();
+    let pattern = Pattern::compile(parsed.pattern.as_bytes());
     let prefix_names = parsed.files.len() > 1;
     let mut selected_any = false;
     let mut reader = LineReader::new();
@@ -393,7 +482,7 @@ pub fn cmd_grep(args: &[&str]) -> i32 {
         let mut selected = 0usize;
         let mut on_line = |line: &[u8]| -> Result<(), SysError> {
             number += 1;
-            if grep_match(pattern, line, parsed.ignore_case) == parsed.invert {
+            if pattern.matches(line, parsed.ignore_case) == parsed.invert {
                 return Ok(());
             }
             selected += 1;
@@ -486,8 +575,32 @@ pub struct TailWindow<'a> {
 pub struct Kept<'a> {
     /// The newest bytes, oldest first.
     pub bytes: &'a [u8],
+    /// Older input was dropped.
+    pub dropped: bool,
     /// Older input was dropped and `bytes` starts in the middle of a line.
     pub cut_line: bool,
+}
+
+impl Kept<'_> {
+    /// Where the last `lines` lines start, or None if they did not all fit
+    /// in the window.
+    pub fn last_lines(&self, lines: usize) -> Option<usize> {
+        match last_lines_start(self.bytes, lines) {
+            Some(start) => Some(start),
+            // All kept bytes are within the last `lines` lines: complete
+            // only if nothing was dropped, or the window holds exactly
+            // `lines` whole lines.
+            None if !self.dropped => Some(0),
+            None if !self.cut_line && line_count(self.bytes) >= lines => Some(0),
+            None => None,
+        }
+    }
+}
+
+/// Number of lines in `bytes`; a final line without a newline counts.
+pub fn line_count(bytes: &[u8]) -> usize {
+    let newlines = bytes.iter().filter(|&&b| b == b'\n').count();
+    newlines + usize::from(bytes.last().is_some_and(|&b| b != b'\n'))
 }
 
 impl<'a> TailWindow<'a> {
@@ -517,6 +630,7 @@ impl<'a> TailWindow<'a> {
     /// The kept bytes and whether they start mid-line. Resets the window
     /// for the next input.
     pub fn take(&mut self) -> Kept<'_> {
+        let dropped = self.last_dropped.is_some();
         let cut_line = matches!(self.last_dropped, Some(byte) if byte != b'\n');
         let next = core::mem::take(&mut self.next);
         let bytes = if core::mem::take(&mut self.full) {
@@ -526,7 +640,7 @@ impl<'a> TailWindow<'a> {
             &self.window[..next]
         };
         self.last_dropped = None;
-        Kept { bytes, cut_line }
+        Kept { bytes, dropped, cut_line }
     }
 }
 
@@ -563,14 +677,19 @@ pub fn cmd_tail(args: &[&str]) -> i32 {
             }
         }
     }
-    let Some(memory) = runtime::brk_buffer(TAIL_WINDOW) else {
+    // SAFETY: tail never moves the break again, and only `window` uses the
+    // region.
+    let Some(memory) = (unsafe { runtime::brk_buffer(TAIL_WINDOW) }) else {
         vibix_eprint("tail: out of memory\n");
         return 1;
     };
     let mut window = TailWindow::new(memory);
     let headers = rest.len() > 1;
     let mut first_file = true;
-    for_each_input("tail", rest, |fd: Fd, name| {
+    let mut too_long = false;
+    let status = for_each_input("tail", rest, |fd: Fd, name| {
+        // Start empty even if the previous input ended in an error.
+        window.take();
         let mut buf = [0u8; CHUNK];
         loop {
             let read = match runtime::read(fd, &mut buf) {
@@ -593,18 +712,16 @@ pub fn cmd_tail(args: &[&str]) -> i32 {
             first_file = false;
         }
         let kept = window.take();
-        let start = match last_lines_start(kept.bytes, count) {
-            Some(start) => start,
-            None if kept.cut_line => {
-                vibix_eprint("tail: ");
-                vibix_eprint(name);
-                vibix_eprint(": last lines exceed 256 KiB\n");
-                return Ok(());
-            }
-            None => 0,
+        let Some(start) = kept.last_lines(count) else {
+            vibix_eprint("tail: ");
+            vibix_eprint(name);
+            vibix_eprint(": last lines exceed 256 KiB\n");
+            too_long = true;
+            return Ok(());
         };
         runtime::write_stdout(&kept.bytes[start..])
-    })
+    });
+    if too_long { 1 } else { status }
 }
 
 // ── ps ───────────────────────────────────────────────────────────────────────
@@ -677,7 +794,7 @@ pub fn cmd_ps(args: &[&str]) -> i32 {
         vibix_print(" ");
         crate::vibix_putchar(proc.state_letter());
         vibix_print(" ");
-        let _ = runtime::write_stdout(proc.name);
+        crate::note_stdout(runtime::write_stdout(proc.name));
         vibix_print("\n");
     }
     if let Some(error) = crate::take_stdout_error() {
@@ -712,6 +829,31 @@ mod tests {
         assert!(grep_match(b".*", b"anything", false));
         assert!(grep_match(b"HELLO", b"say hello", true));
         assert!(!grep_match(b"HELLO", b"say hello", false));
+    }
+
+    #[test]
+    fn matcher_is_linear_on_patterns_that_make_backtracking_explode() {
+        // Review round 1: `^` + 30 x `a*` + `b$` against 64 `a`s.
+        let mut pattern = std::vec![b'^'];
+        for _ in 0..30 {
+            pattern.extend_from_slice(b"a*");
+        }
+        pattern.extend_from_slice(b"b$");
+        let line = [b'a'; 64];
+        assert!(!grep_match(&pattern, &line, false));
+        let mut with_b = line.to_vec();
+        with_b.push(b'b');
+        assert!(grep_match(&pattern, &with_b, false));
+        assert!(grep_match(b"*a", b"x*a", false));
+        assert!(grep_match(b"$", b"anything", false));
+        assert!(grep_match(b"a$b", b"xa$b", false));
+    }
+
+    #[test]
+    fn line_count_counts_an_unterminated_last_line() {
+        assert_eq!(line_count(b""), 0);
+        assert_eq!(line_count(b"a\nb"), 2);
+        assert_eq!(line_count(b"a\nb\n"), 2);
     }
 
     #[test]
@@ -753,7 +895,7 @@ mod tests {
 
     #[test]
     fn tail_window_keeps_the_newest_bytes_in_order() {
-        let kept = |bytes: &'static [u8], cut_line| Kept { bytes, cut_line };
+        let kept = |bytes: &'static [u8], cut_line| Kept { bytes, dropped: cut_line, cut_line };
         let mut memory = [0u8; 8];
         let mut window = TailWindow::new(&mut memory);
         window.feed(b"abc");
@@ -775,8 +917,12 @@ mod tests {
         let mut window = TailWindow::new(&mut memory);
         window.feed(b"ab\nc\nd\n");
         let kept = window.take();
-        assert_eq!(kept, Kept { bytes: b"c\nd\n", cut_line: false });
-        assert_eq!(last_lines_start(kept.bytes, 2), None);
+        assert_eq!(kept, Kept { bytes: b"c\nd\n", dropped: true, cut_line: false });
+        assert_eq!(kept.last_lines(2), Some(0));
+        // Review round 1: asking for more lines than the window holds whole
+        // is an error, not a silent short answer.
+        assert_eq!(kept.last_lines(3), None);
+        assert_eq!(kept.last_lines(1), Some(2));
         window.feed(b"ab");
         window.feed(b"cdef");
         assert!(window.take().cut_line);
