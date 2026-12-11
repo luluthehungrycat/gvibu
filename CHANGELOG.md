@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   (O(line × pattern)) instead of backtracking, which stalled on `^a*a*…a*b$`;
   `runtime::brk_buffer` is `unsafe` (a safe caller could rewind the break and alias it);
   `ps` reports a failed write of a process name.
+  Review round 2: `cp SOURCE... DIRECTORY` counts a name as just created only when an
+  earlier source actually opened it; `cp nope/f b/f d` reported `cannot stat` and then
+  skipped `b/f` as "just-created". Guest check in vibix `integration/acceptance.py`.
 - VIBIX `ps`: PID, parent, group, state (R/S/Z) and program name of every process, sorted
   by PID, from VIBIX `getprocs` (syscall 38, vibix `claude/proc-list`).
 - `runtime::{stat_ident, getcwd, getprocs, brk_buffer}`; `edit` uses `brk_buffer`.

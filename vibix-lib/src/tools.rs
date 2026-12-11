@@ -143,37 +143,44 @@ fn cp_complain(parts: &[&str]) -> i32 {
 
 /// Copy the regular file `source` to `dest`, which is created or truncated.
 fn copy_file(source: &str, dest: &str) -> i32 {
+    copy_into(source, dest).0
+}
+
+/// [`copy_file`], also reporting whether `dest` was opened for writing, and
+/// so may have been created or truncated, whatever the status.
+fn copy_into(source: &str, dest: &str) -> (i32, bool) {
+    let fail = |status| (status, false);
     let (src_dev, src_ino, src_mode) = match runtime::stat_ident(source) {
         Ok(ident) => ident,
-        Err(error) => return cp_complain(&["cannot stat '", source, "': ", runtime::error_text(error)]),
+        Err(error) => return fail(cp_complain(&["cannot stat '", source, "': ", runtime::error_text(error)])),
     };
     match src_mode & runtime::S_IFMT {
         runtime::S_IFREG => {}
-        runtime::S_IFDIR => return cp_complain(&["-r not specified; omitting directory '", source, "'"]),
+        runtime::S_IFDIR => return fail(cp_complain(&["-r not specified; omitting directory '", source, "'"])),
         // A device such as /dev/zero would never reach end of file.
-        _ => return cp_complain(&["'", source, "' is not a regular file"]),
+        _ => return fail(cp_complain(&["'", source, "' is not a regular file"])),
     }
     // Truncating dest would empty the source too. Initramfs files all report
     // ino 0, but they are read-only, so opening one for writing fails anyway.
     if let Ok((dev, ino, mode)) = runtime::stat_ident(dest) {
         if (dev, ino) == (src_dev, src_ino) && ino != 0 {
-            return cp_complain(&["'", source, "' and '", dest, "' are the same file"]);
+            return fail(cp_complain(&["'", source, "' and '", dest, "' are the same file"]));
         }
         // Only regular files are copied, in both directions: a device such
         // as /dev/null would swallow the copy and report success.
         if mode & runtime::S_IFMT != runtime::S_IFREG {
-            return cp_complain(&["cannot overwrite non-regular file '", dest, "'"]);
+            return fail(cp_complain(&["cannot overwrite non-regular file '", dest, "'"]));
         }
     }
     let input = match runtime::open_read(source) {
         Ok(fd) => fd,
-        Err(error) => return cp_complain(&["cannot open '", source, "': ", runtime::error_text(error)]),
+        Err(error) => return fail(cp_complain(&["cannot open '", source, "': ", runtime::error_text(error)])),
     };
     let output = match runtime::open_truncate(dest) {
         Ok(fd) => fd,
         Err(error) => {
             runtime::close(input);
-            return cp_complain(&["cannot create '", dest, "': ", runtime::error_text(error)]);
+            return fail(cp_complain(&["cannot create '", dest, "': ", runtime::error_text(error)]));
         }
     };
     let mut buf = [0u8; 4096];
@@ -190,7 +197,7 @@ fn copy_file(source: &str, dest: &str) -> i32 {
     };
     runtime::close(input);
     runtime::close(output);
-    status
+    (status, true)
 }
 
 /// `cp [--] SOURCE DEST` or `cp [--] SOURCE... DIRECTORY` — copy regular
@@ -218,18 +225,27 @@ pub fn cmd_cp(args: &[&str]) -> i32 {
         return copy_file(sources[0], target);
     }
     let mut status = 0;
+    // Which sources were copied (or partly copied) into `target`. main.rs
+    // passes at most 256 arguments, so every source index fits.
+    let mut written = [false; 256];
     for (index, source) in sources.iter().enumerate() {
         let mut buf = [0u8; 256];
         let Some(dest) = join_into(target, source, &mut buf) else {
             status |= cp_complain(&["'", target, "/", source, "': File name too long"]);
             continue;
         };
-        status |= match dest_conflict(target, sources, index, dest) {
+        status |= match dest_conflict(target, sources, &written, index, dest) {
             Some(Conflict::JustCreated) => cp_complain(&["will not overwrite just-created '", dest, "'"]),
             Some(Conflict::LaterSource) => {
                 cp_complain(&["will not overwrite '", dest, "': it is also a later source operand"])
             }
-            None => copy_file(source, dest),
+            None => {
+                let (copied, opened) = copy_into(source, dest);
+                if let Some(slot) = written.get_mut(index) {
+                    *slot = opened;
+                }
+                copied
+            }
         };
     }
     status
@@ -238,19 +254,25 @@ pub fn cmd_cp(args: &[&str]) -> i32 {
 /// Why `cp SOURCE... DIRECTORY` must not write `dest` for `sources[index]`.
 #[derive(Debug, Eq, PartialEq)]
 enum Conflict {
-    /// An earlier source was already copied to the same name.
+    /// An earlier source was already copied (or partly copied) to the same name.
     JustCreated,
     /// `dest` is a source still to be copied; writing it would lose its bytes.
     LaterSource,
 }
 
-fn dest_conflict(target: &str, sources: &[&str], index: usize, dest: &str) -> Option<Conflict> {
+/// `written[i]` says whether `sources[i]` was copied into `target`; a source
+/// that failed before `dest` was opened left it untouched, so a later source
+/// with the same name may still be copied.
+fn dest_conflict(target: &str, sources: &[&str], written: &[bool], index: usize, dest: &str) -> Option<Conflict> {
     // Copying a file onto itself is reported by copy_file as such.
     let own = runtime::stat_ident(sources[index]).ok();
     if matches!((own, runtime::stat_ident(dest)), (Some((d, i, _)), Ok((dd, di, _))) if (d, i) == (dd, di) && i != 0) {
         return None;
     }
-    for earlier in &sources[..index] {
+    for (earlier_index, earlier) in sources[..index].iter().enumerate() {
+        if !written.get(earlier_index).copied().unwrap_or(true) {
+            continue;
+        }
         let mut buf = [0u8; 256];
         if join_into(target, earlier, &mut buf) == Some(dest) {
             return Some(Conflict::JustCreated);
