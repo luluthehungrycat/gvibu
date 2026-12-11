@@ -106,7 +106,7 @@ pub unsafe extern "C" fn gvibu_rust_entry(
     let (cmd_name, cmd_args) = if args.is_empty() {
         ("vibix", &[][..])
     } else {
-        let name = args[0].rsplit('/').next().unwrap_or(args[0]);
+        let name = args[0].trim_end_matches('/').rsplit('/').next().unwrap_or(args[0]);
         (name, &args[1..])
     };
     sys::sys_exit(dispatch(cmd_name, cmd_args, &env_buf[..env_count]));
